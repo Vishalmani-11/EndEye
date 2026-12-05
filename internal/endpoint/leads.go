@@ -282,7 +282,13 @@ func hasLeadClass(e Endpoint, target Class) bool {
 }
 
 func textLike(param Parameter) bool {
-	if param.Hidden || passwordLike(param) {
+	if param.Hidden {
+		return false
+	}
+	// Fields whose names spell out "password" keep their auth-only behavior.
+	// Short aliases stay text-like so the auth lead is additional, not a
+	// replacement for input handling.
+	if strings.Contains(normalizeLeadName(param.Name), "password") {
 		return false
 	}
 	return param.Type == TypeString
@@ -293,11 +299,16 @@ func passwordLike(param Parameter) bool {
 		return true
 	}
 	normalized := normalizeLeadName(param.Name)
-	if strings.Contains(normalized, "password") {
-		return true
+	if normalized == "" {
+		return false
+	}
+	for _, marker := range []string{"password", "passwd", "passphrase", "passwort"} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
 	}
 	switch normalized {
-	case "passwd", "pwd", "passphrase":
+	case "pwd", "pass", "passw", "userpass", "loginpass", "userpwd", "loginpwd":
 		return true
 	default:
 		return false

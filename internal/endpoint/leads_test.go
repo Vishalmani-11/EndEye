@@ -630,3 +630,77 @@ func containsName(names []string, target string) bool {
 	}
 	return false
 }
+
+func TestPasswordLikeNames(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{name: "pwd", want: true},
+		{name: "PWD", want: true},
+		{name: "passwd", want: true},
+		{name: "pass", want: true},
+		{name: "passw", want: true},
+		{name: "user_pass", want: true},
+		{name: "login-pwd", want: true},
+		{name: "Password", want: true},
+		{name: "new_password", want: true},
+		{name: "confirmPassword", want: true},
+		{name: "passwort", want: true},
+		{name: "passphrase", want: true},
+		{name: "userpass", want: true},
+		{name: "loginpass", want: true},
+		{name: "userpwd", want: true},
+		{name: "loginpwd", want: true},
+		{name: "bypass", want: false},
+		{name: "compass", want: false},
+		{name: "passport", want: false},
+		{name: "passenger", want: false},
+		{name: "passthrough", want: false},
+		{name: "passed", want: false},
+		{name: "passage", want: false},
+		{name: "pass_through", want: false},
+		{name: "pwdreset", want: false},
+		{name: "username", want: false},
+		{name: "email", want: false},
+		{name: "login", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			param := bodyParameter(tt.name, TypeString)
+			if got := passwordLike(param); got != tt.want {
+				t.Errorf("passwordLike(%q) = %v, want %v", tt.name, got, tt.want)
+			}
+
+			e := leadTestEndpoint("https://example.com/login")
+			e.Forms = []Form{leadTestForm(MethodPOST, "application/x-www-form-urlencoded", param)}
+			_, got := findLead(LeadsFor(e), wantLead{LeadAuth, BasisForm, tt.name})
+			if got != tt.want {
+				t.Errorf("LeadsFor auth lead for %q = %v, want %v", tt.name, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPwdGetsAuthAndInputHandlingLeads(t *testing.T) {
+	endpoint := leadTestEndpoint("https://example.com/login?pwd=SECRET")
+	endpoint.Parameters = []Parameter{queryParameter("pwd")}
+	endpoint.Forms = []Form{leadTestForm(MethodPOST, "application/x-www-form-urlencoded", bodyParameter("pwd", TypeString))}
+	leads := LeadsFor(endpoint)
+	for _, want := range []wantLead{
+		{LeadAuth, BasisForm, "pwd"},
+		{LeadXSS, BasisForm, "pwd"},
+		{LeadInputHandling, BasisForm, "pwd"},
+		{LeadXSS, BasisParam, "pwd"},
+		{LeadInputHandling, BasisParam, "pwd"},
+	} {
+		if _, ok := findLead(leads, want); !ok {
+			t.Errorf("missing lead %+v in %+v", want, leads)
+		}
+	}
+	for _, lead := range leads {
+		if strings.Contains(lead.Reason, "SECRET") {
+			t.Errorf("reason %q contains a parameter value", lead.Reason)
+		}
+	}
+}
