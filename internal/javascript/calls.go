@@ -348,33 +348,93 @@ func collectConstStrings(tokens []token) map[string]string {
 }
 
 func fetchMethod(tokens []token, open int) (string, string) {
-	start, end, ok := nthArgumentRange(tokens, open, 1)
-	if !ok || start >= end {
+	start, end, present := secondArgumentRange(tokens, open)
+	if !present {
 		return "GET", MethodProvenanceDefault
 	}
 	brace := firstObjectInRange(tokens, start, end)
 	if brace < 0 {
 		return "", MethodProvenanceUnknown
 	}
-	method, provenance := methodFromProperties(tokens, brace, "method")
-	if provenance == "" {
+	method, provenance, defaultable := methodFromProperties(tokens, brace, "method")
+	if defaultable {
 		return "GET", MethodProvenanceDefault
 	}
 	return method, provenance
 }
 
+// secondArgumentRange finds the second argument even when the call or the
+// options object is unterminated. present reports whether a second argument
+// exists; a malformed second argument is still present and must not be
+// treated as an omitted options object.
+func secondArgumentRange(tokens []token, open int) (int, int, bool) {
+	if open < 0 || open >= len(tokens) || tokens[open].text != "(" {
+		return 0, 0, false
+	}
+	depth := 0
+	for i := open + 1; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.kind != tokenPunct {
+			continue
+		}
+		switch tok.text {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			if depth == 0 {
+				if tok.text == ")" {
+					return 0, 0, false
+				}
+				continue
+			}
+			depth--
+		case ",":
+			if depth != 0 {
+				continue
+			}
+			start := i + 1
+			valueDepth := 0
+			for j := start; j < len(tokens); j++ {
+				value := tokens[j]
+				if value.kind != tokenPunct {
+					continue
+				}
+				switch value.text {
+				case "(", "[", "{":
+					valueDepth++
+				case ")", "]", "}":
+					if valueDepth == 0 {
+						if value.text == ")" {
+							return start, j, start < j
+						}
+						continue
+					}
+					valueDepth--
+				case ",":
+					if valueDepth == 0 {
+						return start, j, start < j
+					}
+				}
+			}
+			return start, len(tokens), start < len(tokens)
+		}
+	}
+	return 0, 0, false
+}
+
 func configCall(tokens []token, open int, consts map[string]string) (string, bool, string, string, bool) {
-	start, end, ok := nthArgumentRange(tokens, open, 0)
-	if !ok {
+	if open < 0 || open >= len(tokens) || tokens[open].text != "(" {
 		return "", false, "", "", false
 	}
-	brace := firstObjectInRange(tokens, start, end)
+	brace := firstObjectInRange(tokens, open+1, len(tokens))
 	if brace < 0 {
 		return "", false, "", "", false
 	}
 	close := matchingBrace(tokens, brace)
 	if close < 0 {
-		return "", false, "", "", false
+		// Keep the URL that precedes the truncation point, but the method
+		// stays unknown because the options object cannot be fully parsed.
+		close = len(tokens)
 	}
 	urlStart, urlEnd, present := objectPropertyRange(tokens, brace, close, "url")
 	if !present {
@@ -384,22 +444,28 @@ func configCall(tokens []token, open int, consts map[string]string) (string, boo
 	if !ok {
 		return "", false, "", "", false
 	}
-	method, provenance := methodFromProperties(tokens, brace, "method", "type")
-	if provenance == "" {
+	method, provenance, defaultable := methodFromProperties(tokens, brace, "method", "type")
+	if defaultable {
+		// axios({url}), $http({url}) and $.ajax({url}) default to GET only
+		// when the object has no spread and no top-level method/type key.
+		method = "GET"
+		provenance = MethodProvenanceDefault
+	} else if provenance == "" {
 		provenance = MethodProvenanceUnknown
 	}
 	return pattern, partial, method, provenance, true
 }
 
 func addJQueryAjax(tokens []token, line, open int, consts map[string]string, add func(string, string, string, string, bool, int)) {
-	start, end, ok := nthArgumentRange(tokens, open, 0)
-	if !ok || start >= end {
+	if open < 0 || open >= len(tokens) || tokens[open].text != "(" {
 		return
 	}
-	if brace := firstObjectInRange(tokens, start, end); brace >= 0 {
+	if brace := firstObjectInRange(tokens, open+1, len(tokens)); brace >= 0 {
 		close := matchingBrace(tokens, brace)
 		if close < 0 {
-			return
+			// Parse the URL before the truncation point; the method remains
+			// unknown because the options object is unterminated.
+			close = len(tokens)
 		}
 		urlStart, urlEnd, present := objectPropertyRange(tokens, brace, close, "url")
 		if !present {
@@ -409,11 +475,20 @@ func addJQueryAjax(tokens []token, line, open int, consts map[string]string, add
 		if !ok {
 			return
 		}
-		method, provenance := methodFromProperties(tokens, brace, "method", "type")
-		if provenance == "" {
+		method, provenance, defaultable := methodFromProperties(tokens, brace, "method", "type")
+		if defaultable {
+			// jQuery.ajax defaults to GET only when the options object is
+			// complete, has no spread, and has no top-level method/type key.
+			method = "GET"
+			provenance = MethodProvenanceDefault
+		} else if provenance == "" {
 			provenance = MethodProvenanceUnknown
 		}
 		add(CallKindJQuery, method, provenance, pattern, partial, line)
+		return
+	}
+	start, end, ok := nthArgumentRange(tokens, open, 0)
+	if !ok || start >= end {
 		return
 	}
 	pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
@@ -444,14 +519,8 @@ func literalMethod(tokens []token, open, arg int) (string, string) {
 
 func normalizeMethod(raw string) (string, bool) {
 	value := strings.ToUpper(strings.TrimSpace(raw))
-	if value == "" || len(value) > 16 {
+	if !validHTTPMethod(value) {
 		return "", false
-	}
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if (c < 'A' || c > 'Z') && c != '-' {
-			return "", false
-		}
 	}
 	return value, true
 }
@@ -465,10 +534,10 @@ func isRESTVerb(name string) bool {
 	}
 }
 
-func methodFromProperties(tokens []token, brace int, keys ...string) (string, string) {
+func methodFromProperties(tokens []token, brace int, keys ...string) (string, string, bool) {
 	close := matchingBrace(tokens, brace)
 	if close < 0 {
-		return "", ""
+		return "", MethodProvenanceUnknown, false
 	}
 	for _, key := range keys {
 		start, end, present := objectPropertyRange(tokens, brace, close, key)
@@ -478,12 +547,77 @@ func methodFromProperties(tokens []token, brace int, keys ...string) (string, st
 		start, end = trimRangeParens(tokens, start, end)
 		if end-start == 1 && tokens[start].kind == tokenString && !strings.Contains(tokens[start].text, "${") {
 			if method, ok := normalizeMethod(tokens[start].text); ok {
-				return method, MethodProvenanceObserved
+				return method, MethodProvenanceObserved, false
 			}
 		}
-		return "", MethodProvenanceUnknown
+		return "", MethodProvenanceUnknown, false
 	}
-	return "", ""
+	spread, computed, shorthand := topLevelMethodObjectFlags(tokens, brace, close, keys...)
+	if spread || computed || shorthand {
+		return "", MethodProvenanceUnknown, false
+	}
+	return "", "", true
+}
+
+// topLevelMethodObjectFlags inspects the properties of one object. A spread at
+// the top level may carry a method, a computed key may resolve to "method", and
+// a shorthand property such as {method} has a non-literal value. Nested objects
+// and arrays are ignored because they cannot set the request method.
+func topLevelMethodObjectFlags(tokens []token, open, close int, keys ...string) (bool, bool, bool) {
+	var spread, computed, shorthand bool
+	depth := 0
+	atKey := true
+	for i := open + 1; i < close; i++ {
+		tok := tokens[i]
+		if tok.kind == tokenPunct {
+			switch tok.text {
+			case "(", "{":
+				depth++
+				atKey = false
+			case "[":
+				if depth == 0 && atKey {
+					computed = true
+				}
+				depth++
+				atKey = false
+			case ")", "]", "}":
+				if depth > 0 {
+					depth--
+				}
+				atKey = false
+			case ",":
+				atKey = depth == 0
+			case ".":
+				if depth == 0 && atKey && i+2 < close &&
+					tokens[i+1].text == "." && tokens[i+2].text == "." {
+					spread = true
+					i += 2
+				}
+				atKey = false
+			default:
+				atKey = false
+			}
+			continue
+		}
+		if depth != 0 || !atKey {
+			continue
+		}
+		if tok.kind != tokenIdent && tok.kind != tokenString {
+			atKey = false
+			continue
+		}
+		for _, key := range keys {
+			if tok.text != key {
+				continue
+			}
+			if i+1 >= close || tokens[i+1].text == "," || tokens[i+1].text == "}" {
+				shorthand = true
+			}
+			break
+		}
+		atKey = false
+	}
+	return spread, computed, shorthand
 }
 
 func firstObjectInRange(tokens []token, start, end int) int {

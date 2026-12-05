@@ -192,8 +192,8 @@ func TestExtractCallsByKindAndProvenance(t *testing.T) {
 			name:       "axios config without method",
 			source:     `axios({url: "/api/search"});`,
 			kind:       CallKindAxios,
-			method:     "",
-			provenance: MethodProvenanceUnknown,
+			method:     "GET",
+			provenance: MethodProvenanceDefault,
 			pattern:    "/api/search",
 		},
 		{
@@ -429,6 +429,118 @@ func TestExtractCallsByKindAndProvenance(t *testing.T) {
 			}
 			if call.URL == "" || !call.Inline {
 				t.Fatalf("inline metadata = url %q inline %v", call.URL, call.Inline)
+			}
+		})
+	}
+}
+
+func TestFetchMethodProvenanceGaps(t *testing.T) {
+	tests := []struct {
+		name       string
+		call       string
+		kind       string
+		method     string
+		provenance string
+	}{
+		{"nonliteral method", `fetch(u, {method: m});`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"call expression method", `fetch(u, {method: getMethod()});`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"concatenated method", `fetch(u, {method: "PO" + "ST"});`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"shorthand method", `fetch(u, {method});`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"computed method", `fetch(u, {["method"]: "POST"});`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"spread only", `fetch(u, {...defaults});`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"spread with literal method", `fetch(u, {...defaults, method: "post"});`, CallKindFetch, "POST", MethodProvenanceObserved},
+		{"no method", `fetch(u, {headers: h});`, CallKindFetch, "GET", MethodProvenanceDefault},
+		{"nested method", `fetch(u, {headers: {method: "POST"}});`, CallKindFetch, "GET", MethodProvenanceDefault},
+		{"quoted method", `fetch(u, {"method": "put"});`, CallKindFetch, "PUT", MethodProvenanceObserved},
+		{"non-object options", `fetch(u, opts);`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"no options", `fetch(u);`, CallKindFetch, "GET", MethodProvenanceDefault},
+		{"unterminated object", `fetch(u, {method: "post"`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"unknown literal method", `fetch(u, {method: "FOO"});`, CallKindFetch, "", MethodProvenanceUnknown},
+		{"jquery get", `$.get(u);`, CallKindJQuery, "GET", MethodProvenanceObserved},
+		{"jquery getJSON", `$.getJSON(u);`, CallKindJQuery, "GET", MethodProvenanceObserved},
+		{"jquery post", `$.post(u);`, CallKindJQuery, "POST", MethodProvenanceObserved},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := `const u = "/api/users";` + tt.call
+			report := AnalyzeSource(source)
+			call := findCall(report.Calls, tt.kind, "/api/users")
+			if call == nil {
+				t.Fatalf("%s call missing: %+v", tt.kind, report.Calls)
+			}
+			if call.Method != tt.method || call.MethodProvenance != tt.provenance {
+				t.Fatalf("method = %q/%q, want %q/%q (%+v)",
+					call.Method, call.MethodProvenance, tt.method, tt.provenance, call)
+			}
+		})
+	}
+}
+
+func TestMethodProvenanceObjectCallers(t *testing.T) {
+	tests := []struct {
+		name       string
+		call       string
+		kind       string
+		method     string
+		provenance string
+	}{
+		{"axios literal", `axios({url: u, method: "post"});`, CallKindAxios, "POST", MethodProvenanceObserved},
+		{"axios nonliteral", `axios({url: u, method: m});`, CallKindAxios, "", MethodProvenanceUnknown},
+		{"axios computed", `axios({url: u, ["method"]: "POST"});`, CallKindAxios, "", MethodProvenanceUnknown},
+		{"axios shorthand", `axios({url: u, method});`, CallKindAxios, "", MethodProvenanceUnknown},
+		{"axios spread", `axios({url: u, ...defaults});`, CallKindAxios, "", MethodProvenanceUnknown},
+		{"axios spread literal", `axios({url: u, ...defaults, method: "post"});`, CallKindAxios, "POST", MethodProvenanceObserved},
+		{"axios no method", `axios({url: u});`, CallKindAxios, "GET", MethodProvenanceDefault},
+		{"axios nested method", `axios({url: u, headers: {method: "POST"}});`, CallKindAxios, "GET", MethodProvenanceDefault},
+		{"axios quoted", `axios({url: u, "method": "put"});`, CallKindAxios, "PUT", MethodProvenanceObserved},
+		{"axios unterminated", `axios({url: u, method: "post"`, CallKindAxios, "", MethodProvenanceUnknown},
+		{"axios unknown literal", `axios({url: u, method: "FOO"});`, CallKindAxios, "", MethodProvenanceUnknown},
+
+		{"axios request literal", `axios.request({url: u, method: "patch"});`, CallKindAxios, "PATCH", MethodProvenanceObserved},
+		{"axios request spread", `axios.request({url: u, ...defaults});`, CallKindAxios, "", MethodProvenanceUnknown},
+		{"axios request spread literal", `axios.request({url: u, ...defaults, method: "delete"});`, CallKindAxios, "DELETE", MethodProvenanceObserved},
+		{"axios request no method", `axios.request({url: u});`, CallKindAxios, "GET", MethodProvenanceDefault},
+		{"axios request nested", `axios.request({url: u, headers: {method: "POST"}});`, CallKindAxios, "GET", MethodProvenanceDefault},
+		{"axios request computed", `axios.request({url: u, ["method"]: "POST"});`, CallKindAxios, "", MethodProvenanceUnknown},
+		{"axios request unterminated", `axios.request({url: u, method: "post"`, CallKindAxios, "", MethodProvenanceUnknown},
+
+		{"jquery method", `$.ajax({url: u, method: "post"});`, CallKindJQuery, "POST", MethodProvenanceObserved},
+		{"jquery type", `$.ajax({url: u, type: "put"});`, CallKindJQuery, "PUT", MethodProvenanceObserved},
+		{"jquery nonliteral", `$.ajax({url: u, method: m});`, CallKindJQuery, "", MethodProvenanceUnknown},
+		{"jquery spread", `$.ajax({url: u, ...defaults});`, CallKindJQuery, "", MethodProvenanceUnknown},
+		{"jquery spread method", `$.ajax({url: u, ...defaults, method: "post"});`, CallKindJQuery, "POST", MethodProvenanceObserved},
+		{"jquery spread type", `$.ajax({url: u, ...defaults, type: "put"});`, CallKindJQuery, "PUT", MethodProvenanceObserved},
+		{"jquery no method", `$.ajax({url: u});`, CallKindJQuery, "GET", MethodProvenanceDefault},
+		{"jquery nested type", `$.ajax({url: u, headers: {type: "POST"}});`, CallKindJQuery, "GET", MethodProvenanceDefault},
+		{"jquery computed", `$.ajax({url: u, ["method"]: "POST"});`, CallKindJQuery, "", MethodProvenanceUnknown},
+		{"jquery shorthand method", `$.ajax({url: u, method});`, CallKindJQuery, "", MethodProvenanceUnknown},
+		{"jquery shorthand type", `$.ajax({url: u, type});`, CallKindJQuery, "", MethodProvenanceUnknown},
+		{"jquery quoted", `$.ajax({url: u, "type": "delete"});`, CallKindJQuery, "DELETE", MethodProvenanceObserved},
+		{"jquery unterminated", `$.ajax({url: u, method: "post"`, CallKindJQuery, "", MethodProvenanceUnknown},
+		{"jquery unknown literal", `$.ajax({url: u, type: "FOO"});`, CallKindJQuery, "", MethodProvenanceUnknown},
+
+		{"http literal", `$http({url: u, method: "post"});`, CallKindAngular, "POST", MethodProvenanceObserved},
+		{"http nonliteral", `$http({url: u, method: m});`, CallKindAngular, "", MethodProvenanceUnknown},
+		{"http spread", `$http({url: u, ...defaults});`, CallKindAngular, "", MethodProvenanceUnknown},
+		{"http spread literal", `$http({url: u, ...defaults, method: "put"});`, CallKindAngular, "PUT", MethodProvenanceObserved},
+		{"http no method", `$http({url: u});`, CallKindAngular, "GET", MethodProvenanceDefault},
+		{"http nested method", `$http({url: u, headers: {method: "POST"}});`, CallKindAngular, "GET", MethodProvenanceDefault},
+		{"http computed", `$http({url: u, ["method"]: "POST"});`, CallKindAngular, "", MethodProvenanceUnknown},
+		{"http shorthand", `$http({url: u, method});`, CallKindAngular, "", MethodProvenanceUnknown},
+		{"http unterminated", `$http({url: u, method: "post"`, CallKindAngular, "", MethodProvenanceUnknown},
+		{"http unknown literal", `$http({url: u, method: "FOO"});`, CallKindAngular, "", MethodProvenanceUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := `const u = "/api/users";` + tt.call
+			report := AnalyzeSource(source)
+			call := findCall(report.Calls, tt.kind, "/api/users")
+			if call == nil {
+				t.Fatalf("%s call missing: %+v", tt.kind, report.Calls)
+			}
+			if call.Method != tt.method || call.MethodProvenance != tt.provenance {
+				t.Fatalf("method = %q/%q, want %q/%q (%+v)",
+					call.Method, call.MethodProvenance, tt.method, tt.provenance, call)
 			}
 		})
 	}
