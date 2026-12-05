@@ -1,0 +1,144 @@
+# EndEye Scoring Model (M3 Passive Intelligence)
+
+This document is the human-readable companion to the single table in
+`internal/findings/scoring.go`. Analyzers classify an observation with an
+`Indicator` and call `findings.RuleFor`/`findings.ApplyRule`; they must not
+hardcode status, severity, or confidence. A table-driven test
+(`internal/findings/scoring_test.go`) validates every row.
+
+## The three independent axes
+
+| Axis | Meaning | Values |
+| --- | --- | --- |
+| Status | Verification progress | `discovered`, `suspected`, `potential`, `validated`, `inconclusive`, `not_applicable` |
+| Severity | Potential impact if the issue were real | `informational`, `low`, `medium`, `high`, `critical` |
+| Confidence | Strength of the supporting evidence | `low`, `medium`, `high` |
+
+They are independent. A high-confidence observation does not raise severity,
+and a low-confidence observation does not lower it. Passive analyzers may emit
+only `discovered`, `suspected`, `potential`, `inconclusive`, and
+`not_applicable`; `validated` is reserved for controlled active checks and is
+rejected by the analysis engine during passive runs.
+
+## Observation versus finding
+
+Facts that are not security issues are recorded as endpoint observations, not
+findings. The table marks these with **Observation**. They still carry the
+evidence that produced them, but they do not affect the finding count or the
+CLI exit code.
+
+## Scoring table
+
+| Indicator | Status | Severity | Confidence | Result |
+| --- | --- | --- | --- | --- |
+| `xss.reflection.unencoded` | potential | medium | medium | Finding |
+| `xss.reflection.encoded_neutralized` | discovered | informational | low | Observation |
+| `xss.reflection.short_or_common` | discovered | informational | low | Observation |
+| `xss.dom.sink_only` | discovered | informational | low | Finding |
+| `xss.dom.source_sink_flow` | suspected | medium | medium | Finding |
+| `xss.dom.source_sink_same_file` | suspected | low | low | Finding |
+| `xss.dom.source_eval` | suspected | medium | medium | Finding |
+| `xss.stored.lead` | suspected | medium | low | Finding |
+| `xss.stored.edit_endpoint_only` | discovered | informational | low | Observation |
+| `csrf.state_changing.no_token.authenticated` | suspected | medium | low | Finding |
+| `csrf.state_changing.no_token.unauthenticated` | suspected | low | low | Finding |
+| `csrf.login_form.no_token` | suspected | low | low | Finding |
+| `csrf.token.present` | discovered | informational | medium | Observation |
+| `csrf.cookie.session.no_samesite` | discovered | informational | medium | Finding |
+| `csrf.cookie.samesite_none_secure` | discovered | low | medium | Finding |
+| `csrf.cookie.samesite_none_insecure` | discovered | low | medium | Finding |
+| `csrf.get_form` | discovered | informational | low | Observation |
+| `csrf.get_form.state_changing` | suspected | medium | low | Finding |
+| `csrf.non_state_changing` | discovered | informational | low | Observation |
+| `redirect.parameter_only` | discovered | informational | low | Finding |
+| `redirect.observed.same_origin` | discovered | informational | medium | Observation |
+| `redirect.observed.external` | potential | low | medium | Finding |
+| `redirect.observed.external_auth_flow` | potential | medium | medium | Finding |
+| `redirect.non_http_scheme` | suspected | low | low | Finding |
+| `redirect.client_side.tainted` | suspected | medium | low | Finding |
+| `redirect.unrelated_url_parameter` | discovered | informational | low | Observation |
+| `redirect.missing_location` | inconclusive | informational | low | Observation |
+| `redirect.unusual_destination` | suspected | low | low | Finding |
+| `gdpr.privacy_policy` | discovered | informational | medium | Finding |
+| `gdpr.cookie_policy` | discovered | informational | medium | Finding |
+| `gdpr.consent_interface` | discovered | informational | medium | Finding |
+| `gdpr.no_indicators` | potential | low | low | Finding |
+| `gdpr.ad_cookie.before_consent` | potential | low | low | Finding |
+| `gdpr.ambiguous_text` | inconclusive | informational | low | Finding |
+| `pii.email.public_contact` | discovered | informational | low | Observation |
+| `pii.records.api_many` | potential | medium | medium | Finding |
+| `pii.email.observed` | discovered | informational | low | Finding |
+| `pii.card.with_context` | potential | high | medium | Finding |
+| `pii.card.without_context` | discovered | low | low | Finding |
+| `pii.phone.with_context` | discovered | low | medium | Finding |
+| `pii.government_id` | potential | high | medium | Finding |
+| `pii.financial_identifier` | potential | high | medium | Finding |
+| `pii.suppressed` | discovered | informational | low | Observation |
+
+The government-identifier and financial-identifier rows are additional
+conservative indicators permitted by the module rules ("other identifiers:
+only with checksum or strong context"). The remaining rows implement the M3
+table exactly.
+
+The GDPR `no_indicators` finding is deliberately conservative: it requires at
+least three distinct successfully fetched HTML pages and no privacy-policy,
+cookie-policy, consent-interface, ambiguous-text, or tracking-cookie signal.
+Smaller crawls produce no no-indicator finding because the absence of evidence
+would not be meaningful.
+
+## Evidence contract
+
+Every finding carries the existing `findings.Evidence` structure with these
+consistently labeled sections:
+
+- `detection_method`: how the observation was made.
+- `source_url`: the already-redacted page or script URL.
+- `location`: parameter, form, header, or `file:line`.
+- `observed`: the fact that was actually seen.
+- `cannot_conclude`: what passive evidence cannot establish.
+- `finding_type`: the stable indicator string used in the deterministic ID.
+
+Module-specific details may be added alongside these keys. Raw response
+bodies, cookie values, tokens, and unmasked PII are never stored.
+
+## Deterministic identity and dedupe
+
+A finding ID is SHA-256 over:
+
+```
+module + normalized URL + method + parameter + evidence location + finding type
+```
+
+Repeated observations of the same type at the same location merge into one
+finding. Different vulnerability types on the same endpoint remain separate.
+The human-readable title is not part of the identity.
+
+## Remediation
+
+Each scoring row supplies a specific title; analyzers supply remediation text
+that names the affected control (output encoding, token validation, redirect
+allowlisting, consent gating, or data minimization). Generic remediation is a
+defect.
+
+## Color mapping
+
+Color is presentation only and never replaces the printed label.
+
+| Dimension | Value | Basic ANSI | 256-color | Truecolor |
+| --- | --- | --- | --- | --- |
+| Status | potential | bright yellow (93) | bright yellow | bright yellow |
+| Status | suspected | yellow fallback (33) | orange 208 | `#FF8C00` |
+| Status | discovered | blue (34) | blue | blue |
+| Status | validated | green (32) | green | green |
+| Status | inconclusive / not_applicable | gray (90) | gray | gray |
+| Severity | critical | bright red (91) | bright red | bright red |
+| Severity | high | yellow fallback (33) | orange 208 | `#FF8C00` |
+| Severity | medium | bright yellow (93) | bright yellow | bright yellow |
+| Severity | low | blue (34) | blue | blue |
+| Severity | informational | gray (90) | gray | gray |
+| Confidence | low | gray (90) | gray | gray |
+| Confidence | medium | bright yellow (93) | bright yellow | bright yellow |
+| Confidence | high | green (32) | green | green |
+
+Unknown values are printed without color and sanitized. `--no-color`,
+`NO_COLOR` (any value), `TERM=dumb`, and non-TTY output emit zero ESC bytes.

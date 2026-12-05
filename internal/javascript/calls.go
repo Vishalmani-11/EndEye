@@ -1,0 +1,986 @@
+package javascript
+
+import (
+	"net/url"
+	"path"
+	"strings"
+)
+
+// Call kinds recorded by the static analyzer.
+const (
+	CallKindFetch       = "fetch"
+	CallKindXHR         = "xhr"
+	CallKindAxios       = "axios"
+	CallKindJQuery      = "jquery"
+	CallKindAngular     = "angular"
+	CallKindWebSocket   = "websocket"
+	CallKindEventSource = "eventsource"
+	CallKindNavigation  = "navigation"
+	CallKindRouter      = "router"
+	CallKindClientRoute = "client-route"
+)
+
+// Method provenance values. A default method is an API default, not an
+// observed client choice. Unknown never carries an invented GET.
+const (
+	MethodProvenanceObserved = "observed"
+	MethodProvenanceDefault  = "default"
+	MethodProvenanceUnknown  = "unknown"
+)
+
+const vendorBannerLimit = 4096
+
+var vendorNames = []string{
+	"jquery", "bootstrap", "angular", "react", "lodash", "reveal", "polyfill",
+}
+
+// isVendorSource recognizes a vendor filename or a leading license banner.
+// Vendor scripts keep DOM analysis but do not contribute routes or calls.
+func isVendorSource(scriptURL, source string) bool {
+	base := strings.ToLower(scriptURL)
+	if i := strings.IndexAny(base, "?#"); i >= 0 {
+		base = base[:i]
+	}
+	base = path.Base(base)
+	for _, name := range vendorNames {
+		if strings.Contains(base, name) {
+			return true
+		}
+	}
+	banner := leadingBanner(source)
+	if banner == "" {
+		return false
+	}
+	lower := strings.ToLower(banner)
+	for _, name := range vendorNames {
+		if strings.Contains(lower, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func leadingBanner(source string) string {
+	value := strings.TrimLeft(source, " \t\r\n\ufeff")
+	if strings.HasPrefix(value, "/*") {
+		end := strings.Index(value, "*/")
+		if end < 0 {
+			if len(value) > vendorBannerLimit {
+				return value[:vendorBannerLimit]
+			}
+			return value
+		}
+		end += 2
+		if end > vendorBannerLimit {
+			end = vendorBannerLimit
+		}
+		return value[:end]
+	}
+	if strings.HasPrefix(value, "//") {
+		end := strings.IndexByte(value, '\n')
+		if end < 0 || end > vendorBannerLimit {
+			end = len(value)
+			if end > vendorBannerLimit {
+				end = vendorBannerLimit
+			}
+		}
+		return value[:end]
+	}
+	return ""
+}
+
+func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
+	consts := collectConstStrings(tokens)
+	xhrVars := xhrVariables(tokens)
+	seen := make(map[string]struct{})
+
+	add := func(kind, method, provenance, pattern string, partial bool, line int) {
+		if pattern == "" {
+			return
+		}
+		key := kind + "\x00" + method + "\x00" + provenance + "\x00" + pattern + "\x00" + itoa(line)
+		if partial {
+			key += "\x001"
+		}
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		report.Calls = append(report.Calls, Call{
+			Kind:             kind,
+			Method:           method,
+			MethodProvenance: provenance,
+			Pattern:          pattern,
+			Partial:          partial,
+			Line:             line,
+			URL:              fileURL,
+			Inline:           inline,
+		})
+	}
+
+	addFetch := func(line int, open int) {
+		start, end, ok := nthArgumentRange(tokens, open, 0)
+		if !ok {
+			return
+		}
+		pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+		if !ok {
+			return
+		}
+		method, provenance := fetchMethod(tokens, open)
+		add(CallKindFetch, method, provenance, pattern, partial, line)
+	}
+
+	addConfig := func(kind string, line int, open int) {
+		pattern, partial, method, provenance, ok := configCall(tokens, open, consts)
+		if !ok {
+			return
+		}
+		add(kind, method, provenance, pattern, partial, line)
+	}
+
+	addNamed := func(kind, method string, line int, open int) {
+		start, end, ok := nthArgumentRange(tokens, open, 0)
+		if !ok {
+			return
+		}
+		pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+		if !ok {
+			return
+		}
+		add(kind, method, MethodProvenanceObserved, pattern, partial, line)
+	}
+
+	addURL := func(kind string, line int, open int) {
+		start, end, ok := nthArgumentRange(tokens, open, 0)
+		if !ok {
+			return
+		}
+		pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+		if !ok {
+			return
+		}
+		add(kind, "", MethodProvenanceUnknown, pattern, partial, line)
+	}
+
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.kind == tokenString {
+			value, templatePartial, _ := templateValue(tok.text, consts)
+			if pattern, partial, ok := hashPattern(value, templatePartial); ok {
+				add(CallKindClientRoute, "", MethodProvenanceUnknown, pattern, partial, tok.line)
+			}
+			continue
+		}
+		if tok.kind != tokenIdent {
+			continue
+		}
+
+		switch tok.text {
+		case "fetch":
+			if isDirectFetch(tokens, i) && hasNext(tokens, i, "(") {
+				addFetch(tok.line, i+1)
+			}
+
+		case "axios":
+			if hasNext(tokens, i, ".") && i+2 < len(tokens) {
+				name := tokens[i+2].text
+				if isRESTVerb(name) && hasNext(tokens, i, ".", name, "(") {
+					addNamed(CallKindAxios, strings.ToUpper(name), tok.line, i+3)
+				} else if name == "request" && hasNext(tokens, i, ".", "request", "(") {
+					addConfig(CallKindAxios, tok.line, i+3)
+				}
+			} else if hasNext(tokens, i, "(") {
+				addConfig(CallKindAxios, tok.line, i+1)
+			}
+
+		case "$", "jQuery":
+			if !hasNext(tokens, i, ".") || i+2 >= len(tokens) {
+				break
+			}
+			name := tokens[i+2].text
+			switch name {
+			case "get":
+				if hasNext(tokens, i, ".", "get", "(") {
+					addNamed(CallKindJQuery, "GET", tok.line, i+3)
+				}
+			case "post":
+				if hasNext(tokens, i, ".", "post", "(") {
+					addNamed(CallKindJQuery, "POST", tok.line, i+3)
+				}
+			case "getJSON":
+				if hasNext(tokens, i, ".", "getJSON", "(") {
+					addNamed(CallKindJQuery, "GET", tok.line, i+3)
+				}
+			case "ajax":
+				if hasNext(tokens, i, ".", "ajax", "(") {
+					addJQueryAjax(tokens, tok.line, i+3, consts, add)
+				}
+			}
+
+		case "http":
+			if hasPrevious(tokens, i, ".") && hasNext(tokens, i, ".") && i+2 < len(tokens) {
+				name := tokens[i+2].text
+				if isRESTVerb(name) && hasNext(tokens, i, ".", name, "(") {
+					addNamed(CallKindAngular, strings.ToUpper(name), tok.line, i+3)
+				}
+			}
+
+		case "$http":
+			if hasNext(tokens, i, ".") && i+2 < len(tokens) {
+				name := tokens[i+2].text
+				if isRESTVerb(name) && hasNext(tokens, i, ".", name, "(") {
+					addNamed(CallKindAngular, strings.ToUpper(name), tok.line, i+3)
+				}
+			} else if hasNext(tokens, i, "(") {
+				addConfig(CallKindAngular, tok.line, i+1)
+			}
+
+		case "WebSocket", "EventSource":
+			if hasNext(tokens, i, "(") && (hasPrevious(tokens, i, "new") || hasPrevious(tokens, i, ".")) {
+				kind := CallKindWebSocket
+				if tok.text == "EventSource" {
+					kind = CallKindEventSource
+				}
+				addURL(kind, tok.line, i+1)
+			}
+
+		case "window":
+			if hasNext(tokens, i, ".", "open", "(") {
+				addURL(CallKindNavigation, tok.line, i+3)
+			} else if hasNext(tokens, i, ".", "location") {
+				if start, end, ok := locationExpression(tokens, i+2); ok {
+					if pattern, partial, ok := patternFromExpression(tokens, start, end, consts); ok {
+						add(CallKindNavigation, "", MethodProvenanceUnknown, pattern, partial, tok.line)
+					}
+				}
+			}
+
+		case "document", "top", "self":
+			if hasNext(tokens, i, ".", "location") {
+				if start, end, ok := locationExpression(tokens, i+2); ok {
+					if pattern, partial, ok := patternFromExpression(tokens, start, end, consts); ok {
+						add(CallKindNavigation, "", MethodProvenanceUnknown, pattern, partial, tok.line)
+					}
+				}
+			}
+
+		case "location":
+			if hasPrevious(tokens, i, ".") {
+				break
+			}
+			if start, end, ok := locationExpression(tokens, i); ok {
+				if pattern, partial, ok := patternFromExpression(tokens, start, end, consts); ok {
+					add(CallKindNavigation, "", MethodProvenanceUnknown, pattern, partial, tok.line)
+				}
+			}
+		}
+
+		if _, ok := xhrVars[tok.text]; ok && hasNext(tokens, i, ".", "open", "(") {
+			method, provenance := literalMethod(tokens, i+3, 0)
+			start, end, ok := nthArgumentRange(tokens, i+3, 1)
+			if !ok {
+				continue
+			}
+			pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+			if !ok {
+				continue
+			}
+			add(CallKindXHR, method, provenance, pattern, partial, tok.line)
+		}
+
+		if tok.text == "path" && hasNext(tokens, i, ":") && i+2 < len(tokens) && tokens[i+2].kind == tokenString {
+			open := enclosingBrace(tokens, i)
+			close := matchingBrace(tokens, open)
+			if open >= 0 && close > i && objectHasRouterMarker(tokens, open, close) {
+				value, templatePartial, _ := templateValue(tokens[i+2].text, consts)
+				if pattern, partial, ok := routerPattern(value); ok {
+					add(CallKindRouter, "", MethodProvenanceUnknown, pattern, templatePartial || partial, tok.line)
+				}
+			}
+		}
+	}
+}
+
+// isDirectFetch accepts a global fetch call but not an unrelated method that
+// happens to be named fetch, such as api.fetch("/x").
+func isDirectFetch(tokens []token, index int) bool {
+	if !hasPrevious(tokens, index, ".") {
+		return true
+	}
+	return hasPrevious(tokens, index, ".", "window") ||
+		hasPrevious(tokens, index, ".", "self") ||
+		hasPrevious(tokens, index, ".", "globalThis")
+}
+
+func xhrVariables(tokens []token) map[string]struct{} {
+	out := make(map[string]struct{})
+	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i].text != "new" || tokens[i+1].text != "XMLHttpRequest" {
+			continue
+		}
+		if name, ok := assignedIdentifier(tokens, i); ok {
+			out[name] = struct{}{}
+		}
+	}
+	return out
+}
+
+// collectConstStrings records one-hop string constants. A constant whose value
+// is a template with an unresolved part is not resolved.
+func collectConstStrings(tokens []token) map[string]string {
+	out := make(map[string]string)
+	for i := 0; i+3 < len(tokens); i++ {
+		switch tokens[i].text {
+		case "const", "let", "var":
+		default:
+			continue
+		}
+		if tokens[i+1].kind != tokenIdent || tokens[i+2].text != "=" || tokens[i+3].kind != tokenString {
+			continue
+		}
+		if strings.Contains(tokens[i+3].text, "${") {
+			continue
+		}
+		out[tokens[i+1].text] = tokens[i+3].text
+	}
+	return out
+}
+
+func fetchMethod(tokens []token, open int) (string, string) {
+	start, end, ok := nthArgumentRange(tokens, open, 1)
+	if !ok || start >= end {
+		return "GET", MethodProvenanceDefault
+	}
+	brace := firstObjectInRange(tokens, start, end)
+	if brace < 0 {
+		return "", MethodProvenanceUnknown
+	}
+	method, provenance := methodFromProperties(tokens, brace, "method")
+	if provenance == "" {
+		return "GET", MethodProvenanceDefault
+	}
+	return method, provenance
+}
+
+func configCall(tokens []token, open int, consts map[string]string) (string, bool, string, string, bool) {
+	start, end, ok := nthArgumentRange(tokens, open, 0)
+	if !ok {
+		return "", false, "", "", false
+	}
+	brace := firstObjectInRange(tokens, start, end)
+	if brace < 0 {
+		return "", false, "", "", false
+	}
+	close := matchingBrace(tokens, brace)
+	if close < 0 {
+		return "", false, "", "", false
+	}
+	urlStart, urlEnd, present := objectPropertyRange(tokens, brace, close, "url")
+	if !present {
+		return "", false, "", "", false
+	}
+	pattern, partial, ok := patternFromExpression(tokens, urlStart, urlEnd, consts)
+	if !ok {
+		return "", false, "", "", false
+	}
+	method, provenance := methodFromProperties(tokens, brace, "method", "type")
+	if provenance == "" {
+		provenance = MethodProvenanceUnknown
+	}
+	return pattern, partial, method, provenance, true
+}
+
+func addJQueryAjax(tokens []token, line, open int, consts map[string]string, add func(string, string, string, string, bool, int)) {
+	start, end, ok := nthArgumentRange(tokens, open, 0)
+	if !ok || start >= end {
+		return
+	}
+	if brace := firstObjectInRange(tokens, start, end); brace >= 0 {
+		close := matchingBrace(tokens, brace)
+		if close < 0 {
+			return
+		}
+		urlStart, urlEnd, present := objectPropertyRange(tokens, brace, close, "url")
+		if !present {
+			return
+		}
+		pattern, partial, ok := patternFromExpression(tokens, urlStart, urlEnd, consts)
+		if !ok {
+			return
+		}
+		method, provenance := methodFromProperties(tokens, brace, "method", "type")
+		if provenance == "" {
+			provenance = MethodProvenanceUnknown
+		}
+		add(CallKindJQuery, method, provenance, pattern, partial, line)
+		return
+	}
+	pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+	if !ok {
+		return
+	}
+	add(CallKindJQuery, "", MethodProvenanceUnknown, pattern, partial, line)
+}
+
+func literalMethod(tokens []token, open, arg int) (string, string) {
+	start, end, ok := nthArgumentRange(tokens, open, arg)
+	if !ok || start >= end {
+		return "", MethodProvenanceUnknown
+	}
+	start, end = trimRangeParens(tokens, start, end)
+	if end-start != 1 {
+		return "", MethodProvenanceUnknown
+	}
+	tok := tokens[start]
+	if tok.kind != tokenString || strings.Contains(tok.text, "${") {
+		return "", MethodProvenanceUnknown
+	}
+	if method, ok := normalizeMethod(tok.text); ok {
+		return method, MethodProvenanceObserved
+	}
+	return "", MethodProvenanceUnknown
+}
+
+func normalizeMethod(raw string) (string, bool) {
+	value := strings.ToUpper(strings.TrimSpace(raw))
+	if value == "" || len(value) > 16 {
+		return "", false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c < 'A' || c > 'Z') && c != '-' {
+			return "", false
+		}
+	}
+	return value, true
+}
+
+func isRESTVerb(name string) bool {
+	switch strings.ToLower(name) {
+	case "get", "post", "put", "delete", "patch", "head", "options":
+		return true
+	default:
+		return false
+	}
+}
+
+func methodFromProperties(tokens []token, brace int, keys ...string) (string, string) {
+	close := matchingBrace(tokens, brace)
+	if close < 0 {
+		return "", ""
+	}
+	for _, key := range keys {
+		start, end, present := objectPropertyRange(tokens, brace, close, key)
+		if !present {
+			continue
+		}
+		start, end = trimRangeParens(tokens, start, end)
+		if end-start == 1 && tokens[start].kind == tokenString && !strings.Contains(tokens[start].text, "${") {
+			if method, ok := normalizeMethod(tokens[start].text); ok {
+				return method, MethodProvenanceObserved
+			}
+		}
+		return "", MethodProvenanceUnknown
+	}
+	return "", ""
+}
+
+func firstObjectInRange(tokens []token, start, end int) int {
+	for i := start; i < end && i < len(tokens); i++ {
+		if tokens[i].kind != tokenPunct {
+			return -1
+		}
+		switch tokens[i].text {
+		case "(":
+			continue
+		case "{":
+			return i
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+func nthArgumentRange(tokens []token, open, n int) (int, int, bool) {
+	if open < 0 || open >= len(tokens) || tokens[open].text != "(" {
+		return 0, 0, false
+	}
+	start := open + 1
+	depth := 0
+	index := 0
+	for i := open + 1; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.kind != tokenPunct {
+			continue
+		}
+		switch tok.text {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			if depth == 0 {
+				if tok.text == ")" {
+					if index == n {
+						return start, i, true
+					}
+					return 0, 0, false
+				}
+				continue
+			}
+			depth--
+		case ",":
+			if depth == 0 {
+				if index == n {
+					return start, i, true
+				}
+				index++
+				start = i + 1
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func patternFromExpression(tokens []token, start, end int, consts map[string]string) (string, bool, bool) {
+	start, end = trimRangeParens(tokens, start, end)
+	if start >= end {
+		return "", false, false
+	}
+	pieces := splitTopLevelPlus(tokens, start, end)
+	if len(pieces) > 1 {
+		var b strings.Builder
+		partial := false
+		for _, piece := range pieces {
+			value, unresolved, ok := expressionPiece(tokens, piece[0], piece[1], consts)
+			if !ok {
+				return "", false, false
+			}
+			b.WriteString(value)
+			partial = partial || unresolved
+		}
+		return normalizePattern(b.String(), partial)
+	}
+	value, partial, ok := expressionPiece(tokens, start, end, consts)
+	if !ok {
+		return "", false, false
+	}
+	return normalizePattern(value, partial)
+}
+
+func expressionPiece(tokens []token, start, end int, consts map[string]string) (string, bool, bool) {
+	start, end = trimRangeParens(tokens, start, end)
+	if start >= end {
+		return "", false, false
+	}
+	if end-start == 1 {
+		tok := tokens[start]
+		switch tok.kind {
+		case tokenString:
+			return templateValue(tok.text, consts)
+		case tokenIdent:
+			if value, ok := consts[tok.text]; ok {
+				return value, false, true
+			}
+			return placeholder(tok.text), true, true
+		default:
+			return "", false, false
+		}
+	}
+	if tokens[start].kind == tokenIdent {
+		j := start + 1
+		for j+1 < end && tokens[j].text == "." && tokens[j+1].kind == tokenIdent {
+			j += 2
+		}
+		if j == end {
+			return "{param}", true, true
+		}
+	}
+	return "{param}", true, true
+}
+
+func templateValue(raw string, consts map[string]string) (string, bool, bool) {
+	if !strings.Contains(raw, "${") {
+		return raw, false, true
+	}
+	var b strings.Builder
+	partial := false
+	for i := 0; i < len(raw); {
+		if raw[i] == '$' && i+1 < len(raw) && raw[i+1] == '{' {
+			end := templateExpressionEnd(raw, i+2)
+			expr := strings.TrimSpace(raw[i+2 : end])
+			if simpleName(expr) {
+				if value, exists := consts[expr]; exists {
+					b.WriteString(value)
+				} else {
+					b.WriteString("{" + expr + "}")
+					partial = true
+				}
+			} else {
+				b.WriteString("{param}")
+				partial = true
+			}
+			if end < len(raw) && raw[end] == '}' {
+				i = end + 1
+			} else {
+				i = end
+			}
+			continue
+		}
+		b.WriteByte(raw[i])
+		i++
+	}
+	return b.String(), partial, true
+}
+
+func templateExpressionEnd(raw string, start int) int {
+	depth := 1
+	for i := start; i < len(raw); i++ {
+		switch raw[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(raw)
+}
+
+func placeholder(name string) string {
+	if simpleName(name) {
+		return "{" + name + "}"
+	}
+	return "{param}"
+}
+
+func simpleName(value string) bool {
+	if value == "" || len(value) > 40 || !isIdentStart(value[0]) {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		if !isIdentPart(value[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func splitTopLevelPlus(tokens []token, start, end int) [][2]int {
+	var pieces [][2]int
+	depth := 0
+	pieceStart := start
+	for i := start; i < end; i++ {
+		if tokens[i].kind != tokenPunct {
+			continue
+		}
+		switch tokens[i].text {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			if depth > 0 {
+				depth--
+			}
+		case "+":
+			if depth == 0 {
+				pieces = append(pieces, [2]int{pieceStart, i})
+				pieceStart = i + 1
+			}
+		}
+	}
+	pieces = append(pieces, [2]int{pieceStart, end})
+	return pieces
+}
+
+func trimRangeParens(tokens []token, start, end int) (int, int) {
+	for start < end && tokens[start].kind == tokenPunct && tokens[start].text == "(" {
+		close := matchingParen(tokens, start)
+		if close != end-1 {
+			break
+		}
+		start++
+		end--
+	}
+	return start, end
+}
+
+func matchingBrace(tokens []token, open int) int {
+	if open < 0 || open >= len(tokens) || tokens[open].text != "{" {
+		return -1
+	}
+	depth := 0
+	for i := open; i < len(tokens); i++ {
+		if tokens[i].kind != tokenPunct {
+			continue
+		}
+		switch tokens[i].text {
+		case "{":
+			depth++
+		case "}":
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func objectPropertyRange(tokens []token, open, close int, key string) (int, int, bool) {
+	depth := 0
+	for i := open + 1; i < close; i++ {
+		tok := tokens[i]
+		if tok.kind == tokenPunct {
+			switch tok.text {
+			case "(", "[", "{":
+				depth++
+			case ")", "]", "}":
+				if depth > 0 {
+					depth--
+				}
+			}
+			continue
+		}
+		if depth != 0 {
+			continue
+		}
+		if tok.kind != tokenIdent && tok.kind != tokenString {
+			continue
+		}
+		if tok.text != key || i+1 >= close || tokens[i+1].text != ":" {
+			continue
+		}
+		start := i + 2
+		valueEnd := start
+		valueDepth := 0
+		for valueEnd < close {
+			value := tokens[valueEnd]
+			if value.kind == tokenPunct {
+				switch value.text {
+				case "(", "[", "{":
+					valueDepth++
+				case ")", "]", "}":
+					if valueDepth > 0 {
+						valueDepth--
+					} else {
+						return start, valueEnd, true
+					}
+				case ",":
+					if valueDepth == 0 {
+						return start, valueEnd, true
+					}
+				}
+			}
+			valueEnd++
+		}
+		return start, valueEnd, true
+	}
+	return 0, 0, false
+}
+
+func enclosingBrace(tokens []token, index int) int {
+	depth := 0
+	for i := index - 1; i >= 0; i-- {
+		if tokens[i].kind != tokenPunct {
+			continue
+		}
+		switch tokens[i].text {
+		case "}":
+			depth++
+		case "{":
+			if depth == 0 {
+				return i
+			}
+			depth--
+		}
+	}
+	return -1
+}
+
+func objectHasRouterMarker(tokens []token, open, close int) bool {
+	want := map[string]struct{}{
+		"component": {}, "loadChildren": {}, "children": {}, "redirectTo": {},
+	}
+	depth := 0
+	for i := open + 1; i < close; i++ {
+		tok := tokens[i]
+		if tok.kind == tokenPunct {
+			switch tok.text {
+			case "(", "[", "{":
+				depth++
+			case ")", "]", "}":
+				if depth > 0 {
+					depth--
+				}
+			}
+			continue
+		}
+		if depth != 0 {
+			continue
+		}
+		if tok.kind != tokenIdent && tok.kind != tokenString {
+			continue
+		}
+		if i+1 >= close || tokens[i+1].text != ":" {
+			continue
+		}
+		if _, ok := want[tok.text]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func locationExpression(tokens []token, location int) (int, int, bool) {
+	if hasNext(tokens, location, ".", "href", "=") {
+		start := location + 4
+		return start, expressionEnd(tokens, start), true
+	}
+	if hasNext(tokens, location, ".", "assign", "(") || hasNext(tokens, location, ".", "replace", "(") {
+		open := location + 3
+		return nthArgumentRange(tokens, open, 0)
+	}
+	if hasNext(tokens, location, "=") {
+		start := location + 2
+		return start, expressionEnd(tokens, start), true
+	}
+	return 0, 0, false
+}
+
+func normalizePattern(raw string, partial bool) (string, bool, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" || len(value) > 300 {
+		return "", false, false
+	}
+	if strings.ContainsAny(value, " \t\r\n<>`\\") {
+		return "", false, false
+	}
+	if strings.HasPrefix(value, "#/") || strings.HasPrefix(value, "#!") {
+		return hashPattern(value, partial)
+	}
+	if strings.HasPrefix(value, "//") {
+		return "", false, false
+	}
+	lower := strings.ToLower(value)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "ws://") || strings.HasPrefix(lower, "wss://") {
+		u, err := url.Parse(value)
+		if err != nil || u.Host == "" {
+			return "", false, false
+		}
+		value = u.Path
+	}
+	if !strings.HasPrefix(value, "/") {
+		return "", false, false
+	}
+	if i := strings.IndexAny(value, "?#"); i >= 0 {
+		value = value[:i]
+	}
+	if value == "" || value == "/" || strings.Contains(value, "//") || strings.Contains(value, "..") {
+		return "", false, false
+	}
+	if strings.Contains(value, "{") {
+		partial = true
+	}
+	if pattern, ok := routeFromString(value); ok {
+		return pattern, partial, true
+	}
+	if strings.Contains(value, "{") && validPatternPath(value) {
+		return value, partial, true
+	}
+	return "", false, false
+}
+
+func validPatternPath(value string) bool {
+	if value == "" || value == "/" || !strings.HasPrefix(value, "/") {
+		return false
+	}
+	if strings.Contains(value, "//") || strings.Contains(value, "..") {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(value))
+	switch ext {
+	case ".js", ".mjs", ".cjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+		".ico", ".woff", ".woff2", ".ttf", ".eot", ".wasm", ".pdf":
+		return false
+	}
+	segments := strings.Split(strings.Trim(value, "/"), "/")
+	if len(segments) == 0 {
+		return false
+	}
+	for _, segment := range segments {
+		if segment == "" || len(segment) > 120 {
+			return false
+		}
+	}
+	return true
+}
+
+func hashPattern(raw string, partial bool) (string, bool, bool) {
+	value := strings.TrimSpace(raw)
+	if !strings.HasPrefix(value, "#/") && !strings.HasPrefix(value, "#!") {
+		return "", false, false
+	}
+	if len(value) > 300 || strings.ContainsAny(value, " \t\r\n<>`\\") {
+		return "", false, false
+	}
+	if i := strings.IndexByte(value, '?'); i >= 0 {
+		value = value[:i]
+	}
+	if value == "#/" || value == "#!" || strings.Contains(value, "//") || strings.Contains(value, "..") {
+		return "", false, false
+	}
+	value = replaceRouteParams(value)
+	if strings.Contains(value, "{") {
+		partial = true
+	}
+	return value, partial, true
+}
+
+func routerPattern(raw string) (string, bool, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "/", false, true
+	}
+	if strings.Contains(value, "*") {
+		return "", false, false
+	}
+	if strings.ContainsAny(value, " \t\r\n<>`\\") {
+		return "", false, false
+	}
+	lower := strings.ToLower(value)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "ws://") || strings.HasPrefix(lower, "wss://") {
+		return "", false, false
+	}
+	if !strings.HasPrefix(value, "/") {
+		value = "/" + value
+	}
+	if i := strings.IndexByte(value, '?'); i >= 0 {
+		value = value[:i]
+	}
+	value = replaceRouteParams(value)
+	if value == "/" {
+		return "/", false, true
+	}
+	pattern, ok := routeFromString(value)
+	if !ok {
+		if !validPatternPath(value) {
+			return "", false, false
+		}
+		pattern = value
+	}
+	return pattern, strings.Contains(pattern, "{"), true
+}
+
+func replaceRouteParams(value string) string {
+	parts := strings.Split(value, "/")
+	for i, part := range parts {
+		if len(part) > 1 && part[0] == ':' && simpleName(part[1:]) {
+			parts[i] = "{" + part[1:] + "}"
+		}
+	}
+	return strings.Join(parts, "/")
+}

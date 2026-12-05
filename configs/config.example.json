@@ -1,0 +1,14 @@
+{
+  "url": "https://app.example.test",
+  "vulnerability": ["xss", "csrf", "gdpr", "pii", "redirect"],
+  "depth": 2,
+  "threads": 10,
+  "timeout": "10s",
+  "rate": 5,
+  "scope": "configs/scope.example.json",
+  "include_subdomains": false,
+  "exclude": ["*.png", "re:^/logout"],
+  "max_pages": 500,
+  "log_level": "info",
+  "mode": "passive"
+}

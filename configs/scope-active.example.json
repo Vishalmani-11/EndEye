@@ -1,0 +1,10 @@
+{
+  "name": "illustrative-active-engagement",
+  "authorized": true,
+  "authorization_reference": "REPLACE-WITH-ENGAGEMENT-ID",
+  "allow_active": true,
+  "lab_mode": false,
+  "allow_metadata": false,
+  "targets": ["https://app.example.test"],
+  "approved_redirect_target": ""
+}

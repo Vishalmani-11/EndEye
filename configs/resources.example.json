@@ -1,0 +1,16 @@
+{
+  "resources": [
+    {
+      "id": "invoice-1001",
+      "url": "https://app.example.test/invoices/1001",
+      "owner": "identity-a",
+      "method": "GET"
+    },
+    {
+      "id": "invoice-2001",
+      "url": "https://app.example.test/invoices/2001",
+      "owner": "identity-b",
+      "method": "GET"
+    }
+  ]
+}

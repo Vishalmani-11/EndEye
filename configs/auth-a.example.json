@@ -1,0 +1,20 @@
+{
+  "name": "identity-a",
+  "base_url": "https://app.example.test",
+  "authenticated_indicator": {
+    "url": "https://app.example.test/account",
+    "status": 200,
+    "body_contains": "Sign out"
+  },
+  "unauthenticated_indicator": {
+    "url": "https://app.example.test/login",
+    "status": 200,
+    "body_contains": "Sign in"
+  },
+  "cookies": [
+    {"name": "session", "secret_env": "ENDEYE_A_SESSION"}
+  ],
+  "headers": [
+    {"name": "Authorization", "secret_env": "ENDEYE_A_AUTHORIZATION"}
+  ]
+}

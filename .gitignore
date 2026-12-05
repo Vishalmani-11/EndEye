@@ -1,0 +1,9 @@
+/bin/
+/endeye
+/endeye.exe
+*.test
+*.out
+*.err
+*.pid
+coverage.*
+reports/

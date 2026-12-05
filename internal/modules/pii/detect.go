@@ -1,0 +1,603 @@
+package pii
+
+import (
+	"bytes"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"golang.org/x/net/html"
+
+	"endeye/internal/findings"
+	"endeye/internal/redact"
+)
+
+// Category is a conservative personal-data class.
+type Category string
+
+const (
+	CategoryEmail        Category = "email"
+	CategoryPhone        Category = "phone"
+	CategoryGovernmentID Category = "government_id"
+	CategoryCard         Category = "card"
+	CategoryFinancial    Category = "financial"
+)
+
+const maxMatchesPerCategory = 1000
+
+var (
+	emailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}`)
+	phonePattern = regexp.MustCompile(`\+?[0-9][0-9() .\-]{6,}[0-9]`)
+	ssnPattern   = regexp.MustCompile(`\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b`)
+	ninoPattern  = regexp.MustCompile(`\b[A-Z]{2}[ ]?[0-9]{2}[ ]?[0-9]{2}[ ]?[0-9]{2}[ ]?[A-Z]\b`)
+	cardPattern  = regexp.MustCompile(`\b(?:[0-9][ \-]?){13,19}\b`)
+	ibanPattern  = regexp.MustCompile(`\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b`)
+	uuidPattern  = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	hashPattern  = regexp.MustCompile(`(?i)\b[0-9a-f]{32,128}\b`)
+)
+
+// Match is a redacted detection result. Raw values never leave the detector.
+// Suppressed matches describe facts that are recorded as observations rather
+// than findings.
+type Match struct {
+	Category   Category
+	Count      int
+	Sample     string
+	Line       int
+	Confidence findings.Confidence
+	Context    string
+	Suppressed bool
+	Reason     string
+}
+
+type candidate struct {
+	category Category
+	start    int
+	end      int
+	value    string
+	conf     findings.Confidence
+	context  string
+	suppress bool
+	reason   string
+}
+
+type byteRange struct {
+	start int
+	end   int
+}
+
+// Detect scans a response body for conservative PII patterns. It returns only
+// reportable matches with masked samples and aggregate counts.
+func Detect(body []byte) []Match {
+	all := AnalyzeBody(body, "")
+	out := make([]Match, 0, len(all))
+	for _, match := range all {
+		if match.Suppressed {
+			continue
+		}
+		out = append(out, match)
+	}
+	return out
+}
+
+// AnalyzeBody scans a response body and returns both reportable matches and
+// suppressed facts. pageURL is used only to recognize public contact pages; it
+// is never stored in a match.
+func AnalyzeBody(body []byte, pageURL string) []Match {
+	text := string(body)
+	if text == "" {
+		return nil
+	}
+	scriptRanges := scriptStyleRanges(body)
+	identifierRanges := identifierLikeRanges(text)
+	var candidates []candidate
+	for _, loc := range emailPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
+		value := text[loc[0]:loc[1]]
+		if !validEmail(value) {
+			continue
+		}
+		c := candidate{category: CategoryEmail, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceHigh}
+		switch {
+		case inRanges(loc[0], scriptRanges):
+			c.suppress, c.reason = true, "script_or_style"
+		case inRanges(loc[0], identifierRanges):
+			c.suppress, c.reason = true, "identifier_like"
+		case isPublicContact(text, value, loc[0], pageURL):
+			c.suppress, c.reason = true, "public_contact"
+		}
+		candidates = append(candidates, c)
+	}
+	for _, loc := range ssnPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
+		value := text[loc[0]:loc[1]]
+		if !validSSN(value) {
+			continue
+		}
+		c := candidate{category: CategoryGovernmentID, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceHigh}
+		if inRanges(loc[0], scriptRanges) || inRanges(loc[0], identifierRanges) {
+			c.suppress, c.reason = true, "script_or_style_or_identifier"
+		}
+		candidates = append(candidates, c)
+	}
+	for _, loc := range ninoPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
+		value := text[loc[0]:loc[1]]
+		c := candidate{category: CategoryGovernmentID, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceMedium}
+		if inRanges(loc[0], scriptRanges) || inRanges(loc[0], identifierRanges) {
+			c.suppress, c.reason = true, "script_or_style_or_identifier"
+		}
+		candidates = append(candidates, c)
+	}
+	for _, loc := range cardPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
+		value := text[loc[0]:loc[1]]
+		if !validCard(value) {
+			continue
+		}
+		c := candidate{category: CategoryCard, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceHigh, context: cardContext(text, loc[0])}
+		switch {
+		case inRanges(loc[0], scriptRanges):
+			c.suppress, c.reason = true, "script_or_style"
+		case inRanges(loc[0], identifierRanges):
+			c.suppress, c.reason = true, "identifier_like"
+		case looksLikeTimestamp(text, loc[0], loc[1]):
+			c.suppress, c.reason = true, "timestamp"
+		}
+		candidates = append(candidates, c)
+	}
+	for _, loc := range ibanPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
+		value := text[loc[0]:loc[1]]
+		if !validIBAN(value) {
+			continue
+		}
+		c := candidate{category: CategoryFinancial, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceMedium, context: "financial"}
+		if inRanges(loc[0], scriptRanges) || inRanges(loc[0], identifierRanges) {
+			c.suppress, c.reason = true, "script_or_style_or_identifier"
+		}
+		candidates = append(candidates, c)
+	}
+	for _, loc := range phonePattern.FindAllStringIndex(text, maxMatchesPerCategory) {
+		value := text[loc[0]:loc[1]]
+		if !validPhone(value, text, loc[0]) {
+			continue
+		}
+		c := candidate{category: CategoryPhone, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceMedium, context: "phone"}
+		switch {
+		case inRanges(loc[0], scriptRanges):
+			c.suppress, c.reason = true, "script_or_style"
+		case inRanges(loc[0], identifierRanges):
+			c.suppress, c.reason = true, "identifier_like"
+		case looksLikeTimestamp(text, loc[0], loc[1]):
+			c.suppress, c.reason = true, "timestamp"
+		case !hasPhoneContext(text, loc[0]):
+			c.suppress, c.reason = true, "no_context"
+		}
+		candidates = append(candidates, c)
+	}
+	candidates = removeOverlaps(candidates)
+	return aggregate(candidates, text)
+}
+
+func aggregate(candidates []candidate, text string) []Match {
+	type key struct {
+		category Category
+		context  string
+		suppress bool
+		reason   string
+	}
+	groups := make(map[key][]candidate)
+	for _, c := range candidates {
+		k := key{category: c.category, context: c.context, suppress: c.suppress, reason: c.reason}
+		groups[k] = append(groups[k], c)
+	}
+	keys := make([]key, 0, len(groups))
+	for k := range groups {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].category != keys[j].category {
+			return keys[i].category < keys[j].category
+		}
+		if keys[i].suppress != keys[j].suppress {
+			return !keys[i].suppress
+		}
+		if keys[i].reason != keys[j].reason {
+			return keys[i].reason < keys[j].reason
+		}
+		return keys[i].context < keys[j].context
+	})
+	out := make([]Match, 0, len(keys))
+	for _, k := range keys {
+		items := groups[k]
+		sort.Slice(items, func(i, j int) bool { return items[i].start < items[j].start })
+		first := items[0]
+		out = append(out, Match{
+			Category:   k.category,
+			Count:      len(items),
+			Sample:     mask(k.category, first.value),
+			Line:       lineAt(text, first.start),
+			Confidence: highestConfidence(items),
+			Context:    k.context,
+			Suppressed: k.suppress,
+			Reason:     k.reason,
+		})
+	}
+	return out
+}
+
+func highestConfidence(items []candidate) findings.Confidence {
+	rank := func(c findings.Confidence) int {
+		switch c {
+		case findings.ConfidenceHigh:
+			return 3
+		case findings.ConfidenceMedium:
+			return 2
+		default:
+			return 1
+		}
+	}
+	best := findings.ConfidenceLow
+	for _, item := range items {
+		if rank(item.conf) > rank(best) {
+			best = item.conf
+		}
+	}
+	return best
+}
+
+func removeOverlaps(candidates []candidate) []candidate {
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].start != candidates[j].start {
+			return candidates[i].start < candidates[j].start
+		}
+		if candidates[i].suppress != candidates[j].suppress {
+			return !candidates[i].suppress
+		}
+		if categoryPriority(candidates[i].category) != categoryPriority(candidates[j].category) {
+			return categoryPriority(candidates[i].category) > categoryPriority(candidates[j].category)
+		}
+		return candidates[i].end > candidates[j].end
+	})
+	out := make([]candidate, 0, len(candidates))
+	for _, c := range candidates {
+		if len(out) > 0 && c.start < out[len(out)-1].end {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func categoryPriority(category Category) int {
+	switch category {
+	case CategoryCard:
+		return 5
+	case CategoryFinancial:
+		return 4
+	case CategoryGovernmentID:
+		return 3
+	case CategoryEmail:
+		return 2
+	case CategoryPhone:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func scriptStyleRanges(body []byte) []byteRange {
+	tokenizer := html.NewTokenizer(bytes.NewReader(body))
+	var ranges []byteRange
+	offset := 0
+	openTag := ""
+	openStart := 0
+	for {
+		tokenType := tokenizer.Next()
+		raw := tokenizer.Raw()
+		if tokenType == html.ErrorToken {
+			if openTag != "" {
+				ranges = append(ranges, byteRange{start: openStart, end: len(body)})
+			}
+			return ranges
+		}
+		switch tokenType {
+		case html.StartTagToken:
+			name, _ := tokenizer.TagName()
+			tag := strings.ToLower(string(name))
+			if tag == "script" || tag == "style" {
+				openTag = tag
+				openStart = offset + len(raw)
+			}
+		case html.EndTagToken:
+			name, _ := tokenizer.TagName()
+			tag := strings.ToLower(string(name))
+			if openTag == tag {
+				ranges = append(ranges, byteRange{start: openStart, end: offset})
+				openTag = ""
+			}
+		}
+		offset += len(raw)
+	}
+}
+
+func identifierLikeRanges(text string) []byteRange {
+	var out []byteRange
+	for _, loc := range uuidPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
+		out = append(out, byteRange{start: loc[0], end: loc[1]})
+	}
+	for _, loc := range hashPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
+		out = append(out, byteRange{start: loc[0], end: loc[1]})
+	}
+	return out
+}
+
+func inRanges(index int, ranges []byteRange) bool {
+	for _, r := range ranges {
+		if index >= r.start && index < r.end {
+			return true
+		}
+	}
+	return false
+}
+
+func validEmail(value string) bool {
+	if len(value) > 254 || strings.Count(value, "@") != 1 {
+		return false
+	}
+	parts := strings.SplitN(value, "@", 2)
+	local, domain := parts[0], parts[1]
+	if len(local) == 0 || len(local) > 64 || strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
+		return false
+	}
+	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return false
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return false
+		}
+	}
+	return true
+}
+
+func validSSN(value string) bool {
+	digits := strings.ReplaceAll(value, "-", "")
+	if len(digits) != 9 {
+		return false
+	}
+	if digits == "000000000" || digits[:3] == "000" || digits[3:5] == "00" || digits[5:] == "0000" {
+		return false
+	}
+	return digits[:3] != "666" && digits[0] != '9'
+}
+
+func validPhone(value, text string, start int) bool {
+	digits := digitsOnly(value)
+	if len(digits) < 8 || len(digits) > 15 {
+		return false
+	}
+	if allSameDigit(digits) {
+		return false
+	}
+	if looksLikeDate(value) {
+		return false
+	}
+	separators := strings.Count(value, "-") + strings.Count(value, " ") +
+		strings.Count(value, "(") + strings.Count(value, ")")
+	return strings.HasPrefix(strings.TrimSpace(value), "+") || separators >= 2 || hasPhoneContext(text, start)
+}
+
+func hasPhoneContext(text string, start int) bool {
+	from := start - 48
+	if from < 0 {
+		from = 0
+	}
+	context := strings.ToLower(text[from:start])
+	for _, marker := range []string{"phone", "telephone", "tel", "mobile", "fax", "contact", "call", "whatsapp"} {
+		if strings.Contains(context, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func cardContext(text string, start int) string {
+	from := start - 80
+	if from < 0 {
+		from = 0
+	}
+	to := start + 80
+	if to > len(text) {
+		to = len(text)
+	}
+	context := strings.ToLower(text[from:to])
+	for _, marker := range []string{"card", "credit", "debit", "payment", "visa", "mastercard", "amex", "american express", "cvv", "cvc", "expiry", "expiration", "billing", "pan", "cardholder"} {
+		if strings.Contains(context, marker) {
+			return "payment"
+		}
+	}
+	return "none"
+}
+
+func looksLikeTimestamp(text string, start, end int) bool {
+	value := strings.TrimSpace(text[start:end])
+	digits := digitsOnly(value)
+	if value != digits || (len(digits) != 10 && len(digits) != 13) {
+		return false
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		return false
+	}
+	if len(digits) == 10 {
+		if n < 946684800 || n > 2524608000 {
+			return false
+		}
+	} else {
+		if n < 946684800000 || n > 2524608000000 {
+			return false
+		}
+	}
+	from := start - 64
+	if from < 0 {
+		from = 0
+	}
+	context := strings.ToLower(text[from:start])
+	for _, marker := range []string{"timestamp", "epoch", "created", "updated", "modified", "time", "date", "expires", "iat", "nbf"} {
+		if strings.Contains(context, marker) {
+			return true
+		}
+	}
+	return len(digits) == 13
+}
+
+func looksLikeDate(value string) bool {
+	parts := strings.FieldsFunc(value, func(r rune) bool { return r == '-' || r == '/' || r == '.' || r == ' ' })
+	if len(parts) != 3 {
+		return false
+	}
+	nums := make([]int, 0, 3)
+	for _, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return false
+		}
+		nums = append(nums, n)
+	}
+	return nums[0] >= 1900 && nums[0] <= 2100 && nums[1] >= 1 && nums[1] <= 12 && nums[2] >= 1 && nums[2] <= 31
+}
+
+func validCard(value string) bool {
+	digits := digitsOnly(value)
+	if len(digits) < 13 || len(digits) > 19 || allSameDigit(digits) {
+		return false
+	}
+	sum := 0
+	double := false
+	for i := len(digits) - 1; i >= 0; i-- {
+		n := int(digits[i] - '0')
+		if double {
+			n *= 2
+			if n > 9 {
+				n -= 9
+			}
+		}
+		sum += n
+		double = !double
+	}
+	return sum%10 == 0
+}
+
+func validIBAN(value string) bool {
+	value = strings.ReplaceAll(value, " ", "")
+	if len(value) < 15 || len(value) > 34 {
+		return false
+	}
+	rearranged := value[4:] + value[:4]
+	var mod int
+	for i := 0; i < len(rearranged); i++ {
+		c := rearranged[i]
+		var n int
+		switch {
+		case c >= '0' && c <= '9':
+			n = int(c - '0')
+		case c >= 'A' && c <= 'Z':
+			n = int(c-'A') + 10
+		default:
+			return false
+		}
+		if n < 10 {
+			mod = (mod*10 + n) % 97
+		} else {
+			mod = (mod*100 + n) % 97
+		}
+	}
+	return mod == 1
+}
+
+func allSameDigit(digits string) bool {
+	if digits == "" {
+		return true
+	}
+	for i := 1; i < len(digits); i++ {
+		if digits[i] != digits[0] {
+			return false
+		}
+	}
+	return true
+}
+
+func digitsOnly(value string) string {
+	out := make([]byte, 0, len(value))
+	for i := 0; i < len(value); i++ {
+		if value[i] >= '0' && value[i] <= '9' {
+			out = append(out, value[i])
+		}
+	}
+	return string(out)
+}
+
+func mask(category Category, value string) string {
+	switch category {
+	case CategoryEmail:
+		return redact.Email(value)
+	case CategoryPhone:
+		return redact.Phone(value)
+	case CategoryGovernmentID:
+		return redact.Identifier(value)
+	case CategoryCard:
+		return redact.Card(value)
+	case CategoryFinancial:
+		return redact.Financial(value)
+	default:
+		return "[redacted-pii]"
+	}
+}
+
+func isPublicContact(text, value string, start int, pageURL string) bool {
+	if pageURL != "" {
+		if parsed, err := url.Parse(pageURL); err == nil {
+			path := strings.ToLower(parsed.Path)
+			for _, marker := range []string{"contact", "about", "support", "privacy", "legal", "imprint", "help", "company", "team", "press", "career", "jobs", "accessibility", "terms"} {
+				if strings.Contains(path, marker) {
+					return true
+				}
+			}
+		}
+	}
+	local := strings.ToLower(strings.SplitN(value, "@", 2)[0])
+	switch local {
+	case "info", "support", "sales", "contact", "hello", "admin", "privacy", "legal",
+		"security", "press", "jobs", "careers", "help", "team", "office", "billing",
+		"abuse", "postmaster", "webmaster", "noreply", "no-reply":
+		return true
+	}
+	from := start - 160
+	if from < 0 {
+		from = 0
+	}
+	to := start + 160
+	if to > len(text) {
+		to = len(text)
+	}
+	context := strings.ToLower(text[from:to])
+	for _, marker := range []string{"contact us", "contact", "email us", "reach us", "get in touch", "customer service", "help center", "privacy policy", "legal notice", "imprint", "press", "media enquiries", "careers", "jobs"} {
+		if strings.Contains(context, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func lineAt(text string, index int) int {
+	if index < 0 {
+		return 0
+	}
+	if index > len(text) {
+		index = len(text)
+	}
+	return strings.Count(text[:index], "\n") + 1
+}
