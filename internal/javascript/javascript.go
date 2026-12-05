@@ -49,16 +49,21 @@ type Method struct {
 
 // Call is one statically visible request, client route or navigation site.
 // Pattern never contains a query value. Partial records an unresolved part
-// such as a template placeholder or a non-literal concatenation.
+// such as a template placeholder or a non-literal concatenation. Host and
+// Scheme are set only when the raw target was an absolute or protocol-relative
+// URL; userinfo is never retained. QueryParameterNames contains names only.
 type Call struct {
-	Kind             string
-	Method           string
-	MethodProvenance string
-	Pattern          string
-	Partial          bool
-	Line             int
-	URL              string
-	Inline           bool
+	Kind                string
+	Method              string
+	MethodProvenance    string
+	Pattern             string
+	Host                string
+	Scheme              string
+	QueryParameterNames []string
+	Partial             bool
+	Line                int
+	URL                 string
+	Inline              bool
 }
 
 // SourceRef is a browser input source reference.
@@ -685,6 +690,15 @@ func sortReport(report *Report) {
 		if report.Calls[i].Pattern != report.Calls[j].Pattern {
 			return report.Calls[i].Pattern < report.Calls[j].Pattern
 		}
+		if report.Calls[i].Host != report.Calls[j].Host {
+			return report.Calls[i].Host < report.Calls[j].Host
+		}
+		if report.Calls[i].Scheme != report.Calls[j].Scheme {
+			return report.Calls[i].Scheme < report.Calls[j].Scheme
+		}
+		if queryNamesKey(report.Calls[i].QueryParameterNames) != queryNamesKey(report.Calls[j].QueryParameterNames) {
+			return queryNamesKey(report.Calls[i].QueryParameterNames) < queryNamesKey(report.Calls[j].QueryParameterNames)
+		}
 		if report.Calls[i].Method != report.Calls[j].Method {
 			return report.Calls[i].Method < report.Calls[j].Method
 		}
@@ -729,6 +743,10 @@ func sortReport(report *Report) {
 		}
 		return report.Redirects[i].Pattern < report.Redirects[j].Pattern
 	})
+}
+
+func queryNamesKey(names []string) string {
+	return strings.Join(names, "\x00")
 }
 
 func itoa(n int) string {

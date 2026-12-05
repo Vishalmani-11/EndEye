@@ -3,6 +3,7 @@ package javascript
 import (
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 )
 
@@ -89,17 +90,29 @@ func leadingBanner(source string) string {
 	return ""
 }
 
+// callTarget is the normalized request target plus the host evidence captured
+// before the host is removed from Pattern.
+type callTarget struct {
+	pattern             string
+	host                string
+	scheme              string
+	queryParameterNames []string
+	partial             bool
+}
+
 func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 	consts := collectConstStrings(tokens)
 	xhrVars := xhrVariables(tokens)
 	seen := make(map[string]struct{})
 
-	add := func(kind, method, provenance, pattern string, partial bool, line int) {
-		if pattern == "" {
+	add := func(kind, method, provenance string, target callTarget, line int) {
+		if target.pattern == "" {
 			return
 		}
-		key := kind + "\x00" + method + "\x00" + provenance + "\x00" + pattern + "\x00" + itoa(line)
-		if partial {
+		key := kind + "\x00" + method + "\x00" + provenance + "\x00" + target.pattern +
+			"\x00" + target.host + "\x00" + target.scheme + "\x00" +
+			strings.Join(target.queryParameterNames, "\x00") + "\x00" + itoa(line)
+		if target.partial {
 			key += "\x001"
 		}
 		if _, exists := seen[key]; exists {
@@ -107,14 +120,17 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 		}
 		seen[key] = struct{}{}
 		report.Calls = append(report.Calls, Call{
-			Kind:             kind,
-			Method:           method,
-			MethodProvenance: provenance,
-			Pattern:          pattern,
-			Partial:          partial,
-			Line:             line,
-			URL:              fileURL,
-			Inline:           inline,
+			Kind:                kind,
+			Method:              method,
+			MethodProvenance:    provenance,
+			Pattern:             target.pattern,
+			Host:                target.host,
+			Scheme:              target.scheme,
+			QueryParameterNames: append([]string(nil), target.queryParameterNames...),
+			Partial:             target.partial,
+			Line:                line,
+			URL:                 fileURL,
+			Inline:              inline,
 		})
 	}
 
@@ -123,20 +139,20 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 		if !ok {
 			return
 		}
-		pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+		target, ok := patternFromExpression(tokens, start, end, consts)
 		if !ok {
 			return
 		}
 		method, provenance := fetchMethod(tokens, open)
-		add(CallKindFetch, method, provenance, pattern, partial, line)
+		add(CallKindFetch, method, provenance, target, line)
 	}
 
 	addConfig := func(kind string, line int, open int) {
-		pattern, partial, method, provenance, ok := configCall(tokens, open, consts)
+		target, method, provenance, ok := configCall(tokens, open, consts)
 		if !ok {
 			return
 		}
-		add(kind, method, provenance, pattern, partial, line)
+		add(kind, method, provenance, target, line)
 	}
 
 	addNamed := func(kind, method string, line int, open int) {
@@ -144,11 +160,11 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 		if !ok {
 			return
 		}
-		pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+		target, ok := patternFromExpression(tokens, start, end, consts)
 		if !ok {
 			return
 		}
-		add(kind, method, MethodProvenanceObserved, pattern, partial, line)
+		add(kind, method, MethodProvenanceObserved, target, line)
 	}
 
 	addURL := func(kind string, line int, open int) {
@@ -156,11 +172,11 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 		if !ok {
 			return
 		}
-		pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+		target, ok := patternFromExpression(tokens, start, end, consts)
 		if !ok {
 			return
 		}
-		add(kind, "", MethodProvenanceUnknown, pattern, partial, line)
+		add(kind, "", MethodProvenanceUnknown, target, line)
 	}
 
 	for i := 0; i < len(tokens); i++ {
@@ -168,7 +184,7 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 		if tok.kind == tokenString {
 			value, templatePartial, _ := templateValue(tok.text, consts)
 			if pattern, partial, ok := hashPattern(value, templatePartial); ok {
-				add(CallKindClientRoute, "", MethodProvenanceUnknown, pattern, partial, tok.line)
+				add(CallKindClientRoute, "", MethodProvenanceUnknown, callTarget{pattern: pattern, partial: partial}, tok.line)
 			}
 			continue
 		}
@@ -250,8 +266,8 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 				addURL(CallKindNavigation, tok.line, i+3)
 			} else if hasNext(tokens, i, ".", "location") {
 				if start, end, ok := locationExpression(tokens, i+2); ok {
-					if pattern, partial, ok := patternFromExpression(tokens, start, end, consts); ok {
-						add(CallKindNavigation, "", MethodProvenanceUnknown, pattern, partial, tok.line)
+					if target, ok := patternFromExpression(tokens, start, end, consts); ok {
+						add(CallKindNavigation, "", MethodProvenanceUnknown, target, tok.line)
 					}
 				}
 			}
@@ -259,8 +275,8 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 		case "document", "top", "self":
 			if hasNext(tokens, i, ".", "location") {
 				if start, end, ok := locationExpression(tokens, i+2); ok {
-					if pattern, partial, ok := patternFromExpression(tokens, start, end, consts); ok {
-						add(CallKindNavigation, "", MethodProvenanceUnknown, pattern, partial, tok.line)
+					if target, ok := patternFromExpression(tokens, start, end, consts); ok {
+						add(CallKindNavigation, "", MethodProvenanceUnknown, target, tok.line)
 					}
 				}
 			}
@@ -270,8 +286,8 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 				break
 			}
 			if start, end, ok := locationExpression(tokens, i); ok {
-				if pattern, partial, ok := patternFromExpression(tokens, start, end, consts); ok {
-					add(CallKindNavigation, "", MethodProvenanceUnknown, pattern, partial, tok.line)
+				if target, ok := patternFromExpression(tokens, start, end, consts); ok {
+					add(CallKindNavigation, "", MethodProvenanceUnknown, target, tok.line)
 				}
 			}
 		}
@@ -282,11 +298,11 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 			if !ok {
 				continue
 			}
-			pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+			target, ok := patternFromExpression(tokens, start, end, consts)
 			if !ok {
 				continue
 			}
-			add(CallKindXHR, method, provenance, pattern, partial, tok.line)
+			add(CallKindXHR, method, provenance, target, tok.line)
 		}
 
 		if tok.text == "path" && hasNext(tokens, i, ":") && i+2 < len(tokens) && tokens[i+2].kind == tokenString {
@@ -295,7 +311,7 @@ func extractCalls(tokens []token, fileURL string, inline bool, report *Report) {
 			if open >= 0 && close > i && objectHasRouterMarker(tokens, open, close) {
 				value, templatePartial, _ := templateValue(tokens[i+2].text, consts)
 				if pattern, partial, ok := routerPattern(value); ok {
-					add(CallKindRouter, "", MethodProvenanceUnknown, pattern, templatePartial || partial, tok.line)
+					add(CallKindRouter, "", MethodProvenanceUnknown, callTarget{pattern: pattern, partial: templatePartial || partial}, tok.line)
 				}
 			}
 		}
@@ -422,13 +438,13 @@ func secondArgumentRange(tokens []token, open int) (int, int, bool) {
 	return 0, 0, false
 }
 
-func configCall(tokens []token, open int, consts map[string]string) (string, bool, string, string, bool) {
+func configCall(tokens []token, open int, consts map[string]string) (callTarget, string, string, bool) {
 	if open < 0 || open >= len(tokens) || tokens[open].text != "(" {
-		return "", false, "", "", false
+		return callTarget{}, "", "", false
 	}
 	brace := firstObjectInRange(tokens, open+1, len(tokens))
 	if brace < 0 {
-		return "", false, "", "", false
+		return callTarget{}, "", "", false
 	}
 	close := matchingBrace(tokens, brace)
 	if close < 0 {
@@ -438,11 +454,11 @@ func configCall(tokens []token, open int, consts map[string]string) (string, boo
 	}
 	urlStart, urlEnd, present := objectPropertyRange(tokens, brace, close, "url")
 	if !present {
-		return "", false, "", "", false
+		return callTarget{}, "", "", false
 	}
-	pattern, partial, ok := patternFromExpression(tokens, urlStart, urlEnd, consts)
+	target, ok := patternFromExpression(tokens, urlStart, urlEnd, consts)
 	if !ok {
-		return "", false, "", "", false
+		return callTarget{}, "", "", false
 	}
 	method, provenance, defaultable := methodFromProperties(tokens, brace, "method", "type")
 	if defaultable {
@@ -453,10 +469,10 @@ func configCall(tokens []token, open int, consts map[string]string) (string, boo
 	} else if provenance == "" {
 		provenance = MethodProvenanceUnknown
 	}
-	return pattern, partial, method, provenance, true
+	return target, method, provenance, true
 }
 
-func addJQueryAjax(tokens []token, line, open int, consts map[string]string, add func(string, string, string, string, bool, int)) {
+func addJQueryAjax(tokens []token, line, open int, consts map[string]string, add func(string, string, string, callTarget, int)) {
 	if open < 0 || open >= len(tokens) || tokens[open].text != "(" {
 		return
 	}
@@ -471,7 +487,7 @@ func addJQueryAjax(tokens []token, line, open int, consts map[string]string, add
 		if !present {
 			return
 		}
-		pattern, partial, ok := patternFromExpression(tokens, urlStart, urlEnd, consts)
+		target, ok := patternFromExpression(tokens, urlStart, urlEnd, consts)
 		if !ok {
 			return
 		}
@@ -484,18 +500,18 @@ func addJQueryAjax(tokens []token, line, open int, consts map[string]string, add
 		} else if provenance == "" {
 			provenance = MethodProvenanceUnknown
 		}
-		add(CallKindJQuery, method, provenance, pattern, partial, line)
+		add(CallKindJQuery, method, provenance, target, line)
 		return
 	}
 	start, end, ok := nthArgumentRange(tokens, open, 0)
 	if !ok || start >= end {
 		return
 	}
-	pattern, partial, ok := patternFromExpression(tokens, start, end, consts)
+	target, ok := patternFromExpression(tokens, start, end, consts)
 	if !ok {
 		return
 	}
-	add(CallKindJQuery, "", MethodProvenanceUnknown, pattern, partial, line)
+	add(CallKindJQuery, "", MethodProvenanceUnknown, target, line)
 }
 
 func literalMethod(tokens []token, open, arg int) (string, string) {
@@ -676,10 +692,10 @@ func nthArgumentRange(tokens []token, open, n int) (int, int, bool) {
 	return 0, 0, false
 }
 
-func patternFromExpression(tokens []token, start, end int, consts map[string]string) (string, bool, bool) {
+func patternFromExpression(tokens []token, start, end int, consts map[string]string) (callTarget, bool) {
 	start, end = trimRangeParens(tokens, start, end)
 	if start >= end {
-		return "", false, false
+		return callTarget{}, false
 	}
 	pieces := splitTopLevelPlus(tokens, start, end)
 	if len(pieces) > 1 {
@@ -688,7 +704,7 @@ func patternFromExpression(tokens []token, start, end int, consts map[string]str
 		for _, piece := range pieces {
 			value, unresolved, ok := expressionPiece(tokens, piece[0], piece[1], consts)
 			if !ok {
-				return "", false, false
+				return callTarget{}, false
 			}
 			b.WriteString(value)
 			partial = partial || unresolved
@@ -697,7 +713,7 @@ func patternFromExpression(tokens []token, start, end int, consts map[string]str
 	}
 	value, partial, ok := expressionPiece(tokens, start, end, consts)
 	if !ok {
-		return "", false, false
+		return callTarget{}, false
 	}
 	return normalizePattern(value, partial)
 }
@@ -983,48 +999,98 @@ func locationExpression(tokens []token, location int) (int, int, bool) {
 	return 0, 0, false
 }
 
-func normalizePattern(raw string, partial bool) (string, bool, bool) {
+func normalizePattern(raw string, partial bool) (callTarget, bool) {
 	value := strings.TrimSpace(raw)
 	if value == "" || len(value) > 300 {
-		return "", false, false
+		return callTarget{}, false
 	}
 	if strings.ContainsAny(value, " \t\r\n<>`\\") {
-		return "", false, false
+		return callTarget{}, false
 	}
 	if strings.HasPrefix(value, "#/") || strings.HasPrefix(value, "#!") {
-		return hashPattern(value, partial)
+		pattern, patternPartial, ok := hashPattern(value, partial)
+		if !ok {
+			return callTarget{}, false
+		}
+		return callTarget{pattern: pattern, partial: patternPartial}, true
 	}
-	if strings.HasPrefix(value, "//") {
-		return "", false, false
-	}
+	target := callTarget{}
 	lower := strings.ToLower(value)
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
+	if strings.HasPrefix(value, "//") {
+		u, err := url.Parse(value)
+		if err != nil || u.Host == "" {
+			return callTarget{}, false
+		}
+		target.host = strings.ToLower(u.Host)
+		value = u.Path
+	} else if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") ||
 		strings.HasPrefix(lower, "ws://") || strings.HasPrefix(lower, "wss://") {
 		u, err := url.Parse(value)
 		if err != nil || u.Host == "" {
-			return "", false, false
+			return callTarget{}, false
 		}
+		target.scheme = strings.ToLower(u.Scheme)
+		target.host = strings.ToLower(u.Host)
 		value = u.Path
 	}
+	hostBearing := target.host != ""
+	target.queryParameterNames = queryParameterNames(raw)
 	if !strings.HasPrefix(value, "/") {
-		return "", false, false
+		return callTarget{}, false
 	}
 	if i := strings.IndexAny(value, "?#"); i >= 0 {
 		value = value[:i]
 	}
 	if value == "" || value == "/" || strings.Contains(value, "//") || strings.Contains(value, "..") {
-		return "", false, false
+		return callTarget{}, false
 	}
 	if strings.Contains(value, "{") {
 		partial = true
 	}
 	if pattern, ok := routeFromString(value); ok {
-		return pattern, partial, true
+		target.pattern = pattern
+		target.partial = partial
+		return target, true
+	}
+	// A host-bearing URL is an explicit target even when a single short path
+	// segment would not be a plausible route string on its own.
+	if hostBearing && validPatternPath(value) {
+		target.pattern = value
+		target.partial = partial
+		return target, true
 	}
 	if strings.Contains(value, "{") && validPatternPath(value) {
-		return value, partial, true
+		target.pattern = value
+		target.partial = partial
+		return target, true
 	}
-	return "", false, false
+	return callTarget{}, false
+}
+
+// queryParameterNames returns unique query parameter names from a raw target.
+// Values are discarded here and never reach a Call or an endpoint.
+func queryParameterNames(raw string) []string {
+	index := strings.IndexByte(raw, '?')
+	if index < 0 {
+		return nil
+	}
+	query := raw[index+1:]
+	if end := strings.IndexByte(query, '#'); end >= 0 {
+		query = query[:end]
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		if name == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func validPatternPath(value string) bool {

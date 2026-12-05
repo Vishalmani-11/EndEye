@@ -61,13 +61,15 @@ const (
 	SourceManual Source = "manual"
 )
 
-// Valid reports whether s is a known source.
+// Valid reports whether s is a known source. JavaScript call provenance uses
+// additive "js:<kind>" values so a source keeps the original call type without
+// widening the top-level Source field.
 func (s Source) Valid() bool {
 	switch s {
 	case SourceHTML, SourceForm, SourceJS, SourceHeader, SourceManual:
 		return true
 	default:
-		return false
+		return strings.HasPrefix(string(s), "js:") && len(s) > len("js:")
 	}
 }
 

@@ -60,6 +60,11 @@ type Runner struct {
 	// Modules is a test seam for the analyzer registry. Production leaves it
 	// nil so realScan registers the built-in passive analyzers.
 	Modules func(*core.Registry) error
+	// RealScan is an optional test seam invoked after a real crawl and analysis
+	// complete. It receives the final snapshot, including inferred endpoints,
+	// and must not perform I/O, print, or mutate shared state. Production
+	// leaves it nil so scan output is unchanged.
+	RealScan func(CrawlResult, analysis.Result, endpoint.Snapshot)
 }
 
 // scanOutcome is the complete, already-redacted result of one scan.
@@ -180,6 +185,9 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 		outcome.result = analysisResult
 		outcome.snapshot = snapshot
 		outcome.realCrawl = true
+		if r.RealScan != nil {
+			r.RealScan(crawlResult, analysisResult, snapshot)
+		}
 	}
 
 	if idor != nil {
@@ -278,6 +286,14 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 	if err != nil {
 		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
 	}
+	// Registration happens after crawling and analysis: inferred endpoints can
+	// never enter the frontier or an analyzer's input, and are never requested.
+	for _, inferred := range analysisResult.InferredEndpoints {
+		if err := registry.Add(inferred); err != nil {
+			return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		}
+	}
+	snapshot = registry.Snapshot()
 	snapshot = snapshot.WithObservations(analysisResult.Observations)
 
 	return CrawlResult{

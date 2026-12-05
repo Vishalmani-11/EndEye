@@ -22,7 +22,9 @@ type Engine struct {
 	clock   core.Clock
 }
 
-// Result is the deterministic passive analysis output.
+// Result is the deterministic passive analysis output. InferredEndpoints and
+// ExternalHosts are additive: the existing counts keep their observed-only
+// meaning, and inferred data is never registered or requested by analysis.
 type Result struct {
 	Findings        []findings.Finding
 	Observations    []endpoint.Observation
@@ -31,6 +33,19 @@ type Result struct {
 	JavaScriptFiles int
 	Routes          int
 	Methods         int
+
+	InferredEndpoints []endpoint.Endpoint
+	ExternalHosts     []string
+
+	JSDerivedEndpoints  int
+	ClientRoutes        int
+	WebSockets          int
+	PartialRoutes       int
+	ExternalReferences  int
+	VendorFilesSkipped  int
+	ExternalScripts     int
+	InlineScripts       int
+	QueryParameterNames []string
 }
 
 // New creates an engine. Modules are executed in the supplied order.
@@ -116,6 +131,13 @@ func (e *Engine) Analyze(ctx context.Context, in core.ScanInput) (Result, error)
 	}
 	result.Findings = Deduplicate(all)
 	result.Observations = deduplicateObservations(observed)
+	// Derivation is offline and runs after modules so they keep seeing only
+	// observed endpoints.
+	derived := deriveInferred(in, js)
+	result.InferredEndpoints = derived.endpoints
+	result.ExternalHosts = derived.externalHosts
+	result.QueryParameterNames = derived.queryParameterNames
+	applyDerivedCounters(&result, js)
 	return result, nil
 }
 
