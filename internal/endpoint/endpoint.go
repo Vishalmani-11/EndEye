@@ -3,6 +3,7 @@ package endpoint
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -43,6 +44,12 @@ func (m Method) Requestable() bool {
 	}
 }
 
+// Requestable reports whether EndEye may send a request for this endpoint.
+// Inferred endpoints are never requestable, regardless of their method.
+func (e Endpoint) Requestable() bool {
+	return !e.Inferred && e.Method.Requestable()
+}
+
 // Source identifies how an endpoint was discovered.
 type Source string
 
@@ -62,6 +69,68 @@ func (s Source) Valid() bool {
 	default:
 		return false
 	}
+}
+
+// EndpointKind classifies how an endpoint was discovered or inferred.
+type EndpointKind string
+
+const (
+	EndpointKindPage        EndpointKind = "page"
+	EndpointKindFormAction  EndpointKind = "form-action"
+	EndpointKindAPICall     EndpointKind = "api-call"
+	EndpointKindAPIString   EndpointKind = "api-string"
+	EndpointKindClientRoute EndpointKind = "client-route"
+	EndpointKindWebSocket   EndpointKind = "websocket"
+)
+
+// Valid reports whether k is a known endpoint kind.
+func (k EndpointKind) Valid() bool {
+	switch k {
+	case EndpointKindPage, EndpointKindFormAction, EndpointKindAPICall,
+		EndpointKindAPIString, EndpointKindClientRoute, EndpointKindWebSocket:
+		return true
+	default:
+		return false
+	}
+}
+
+// MethodProvenance records how a method was obtained for an inferred endpoint.
+type MethodProvenance string
+
+const (
+	MethodProvenanceObserved MethodProvenance = "observed"
+	MethodProvenanceDefault  MethodProvenance = "default"
+	MethodProvenanceUnknown  MethodProvenance = "unknown"
+)
+
+// Valid reports whether p is a known method provenance.
+func (p MethodProvenance) Valid() bool {
+	switch p {
+	case MethodProvenanceObserved, MethodProvenanceDefault, MethodProvenanceUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// EndpointSource identifies one source that contributed an endpoint. File is
+// the script or page URL, never source text, and Line is zero when unknown.
+type EndpointSource struct {
+	Type   Source `json:"type"`
+	File   string `json:"file,omitempty"`
+	Line   int    `json:"line,omitempty"`
+	Inline bool   `json:"inline,omitempty"`
+}
+
+// Validate checks an endpoint source reference.
+func (s EndpointSource) Validate() error {
+	if !s.Type.Valid() {
+		return errors.New("endpoint source type is invalid")
+	}
+	if s.Line < 0 {
+		return errors.New("endpoint source line is invalid")
+	}
+	return nil
 }
 
 // AuthContext identifies the identity that observed an endpoint.
@@ -214,6 +283,13 @@ type Endpoint struct {
 	Forms        []Form      `json:"forms,omitempty"`
 	Observations []string    `json:"observations,omitempty"`
 	Classes      []Class     `json:"classes,omitempty"`
+
+	Kind             EndpointKind     `json:"kind,omitempty"`
+	Sources          []EndpointSource `json:"sources,omitempty"`
+	MethodProvenance MethodProvenance `json:"method_provenance,omitempty"`
+	Pattern          string           `json:"pattern,omitempty"`
+	Partial          bool             `json:"partial,omitempty"`
+	Inferred         bool             `json:"inferred,omitempty"`
 }
 
 // Validate enforces the endpoint invariants used by the registry and modules.
@@ -225,20 +301,29 @@ func (e Endpoint) Validate() error {
 	if normalized != e.URL {
 		return errors.New("endpoint URL is not normalized")
 	}
-	if !e.Method.Valid() {
-		return errors.New("endpoint method is invalid")
+	if e.Inferred {
+		if err := e.validateInferred(); err != nil {
+			return err
+		}
+	} else {
+		if !e.Method.Valid() {
+			return errors.New("endpoint method is invalid")
+		}
+		if !e.Source.Valid() {
+			return errors.New("endpoint source is invalid")
+		}
+		if e.StatusCode < 0 || e.StatusCode > 599 {
+			return errors.New("endpoint status code is invalid")
+		}
 	}
-	if !e.Source.Valid() {
-		return errors.New("endpoint source is invalid")
+	if e.MethodProvenance != "" && !e.MethodProvenance.Valid() {
+		return errors.New("endpoint method provenance is invalid")
 	}
 	if !e.AuthContext.Valid() {
 		return errors.New("endpoint auth context is invalid")
 	}
 	if e.DiscoveredAt.IsZero() {
 		return errors.New("endpoint discovered time is required")
-	}
-	if e.StatusCode < 0 || e.StatusCode > 599 {
-		return errors.New("endpoint status code is invalid")
 	}
 	seen := make(map[string]struct{}, len(e.Parameters))
 	for _, p := range e.Parameters {
@@ -261,13 +346,45 @@ func (e Endpoint) Validate() error {
 			return errors.New("endpoint class is invalid")
 		}
 	}
+	for _, source := range e.Sources {
+		if err := source.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateInferred enforces the stricter invariants for JS-derived records.
+// Observed endpoints keep their original validation rules.
+func (e Endpoint) validateInferred() error {
+	if !e.MethodProvenance.Valid() {
+		return errors.New("inferred endpoint method provenance is invalid")
+	}
+	if e.MethodProvenance == MethodProvenanceUnknown {
+		if e.Method != "" {
+			return errors.New("inferred endpoint with unknown provenance must not carry a method")
+		}
+	} else if !e.Method.Valid() {
+		return errors.New("inferred endpoint method is invalid")
+	}
+	if e.Source != SourceJS {
+		return errors.New("inferred endpoint source must be javascript")
+	}
+	if !e.Kind.Valid() {
+		return errors.New("inferred endpoint kind is invalid")
+	}
+	if e.StatusCode != 0 {
+		return errors.New("inferred endpoint status code must be zero")
+	}
 	return nil
 }
 
 // Snapshot is an immutable-by-copy view of discovered endpoints. Modules
-// receive a Snapshot rather than a mutable registry.
+// receive a Snapshot rather than a mutable registry. items contains only
+// observed endpoints; inferred contains JS-derived endpoints.
 type Snapshot struct {
-	items []Endpoint
+	items    []Endpoint
+	inferred []Endpoint
 }
 
 // Observation is a non-finding fact discovered during analysis, such as a
@@ -279,13 +396,47 @@ type Observation struct {
 	Text   string
 }
 
-// NewSnapshot makes a deep copy of endpoints.
+// NewSnapshot makes a deep copy of endpoints, separating inferred records from
+// observed ones. Len, At and All therefore always describe observed endpoints.
 func NewSnapshot(endpoints []Endpoint) Snapshot {
-	items := make([]Endpoint, len(endpoints))
+	items := make([]Endpoint, 0, len(endpoints))
+	var inferred []Endpoint
 	for i := range endpoints {
-		items[i] = cloneEndpoint(endpoints[i])
+		if endpoints[i].Inferred {
+			inferred = append(inferred, cloneEndpoint(endpoints[i]))
+			continue
+		}
+		items = append(items, cloneEndpoint(endpoints[i]))
 	}
-	return Snapshot{items: items}
+	return Snapshot{items: items, inferred: inferred}
+}
+
+// WithInferred returns a new snapshot with the supplied inferred endpoints.
+// Observed endpoints and the receiver are never mutated.
+func (s Snapshot) WithInferred(inferred []Endpoint) Snapshot {
+	out := Snapshot{items: make([]Endpoint, len(s.items))}
+	for i := range s.items {
+		out.items[i] = cloneEndpoint(s.items[i])
+	}
+	if inferred != nil {
+		out.inferred = make([]Endpoint, len(inferred))
+		for i := range inferred {
+			out.inferred[i] = cloneEndpoint(inferred[i])
+		}
+	}
+	return out
+}
+
+// Inferred returns a deterministically sorted deep copy of inferred endpoints.
+func (s Snapshot) Inferred() []Endpoint {
+	out := make([]Endpoint, len(s.inferred))
+	for i := range s.inferred {
+		out[i] = cloneEndpoint(s.inferred[i])
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return endpointLess(out[i], out[j])
+	})
+	return out
 }
 
 // Len returns the number of endpoints.
@@ -313,6 +464,12 @@ func (s Snapshot) All() []Endpoint {
 // it. Observations for URLs that were not discovered are ignored.
 func (s Snapshot) WithObservations(observations []Observation) Snapshot {
 	out := Snapshot{items: make([]Endpoint, len(s.items))}
+	if s.inferred != nil {
+		out.inferred = make([]Endpoint, len(s.inferred))
+		for i := range s.inferred {
+			out.inferred[i] = cloneEndpoint(s.inferred[i])
+		}
+	}
 	index := make(map[string]int, len(s.items))
 	for i := range s.items {
 		out.items[i] = cloneEndpoint(s.items[i])
@@ -348,11 +505,61 @@ func containsString(values []string, target string) bool {
 	return false
 }
 
+func endpointLess(a, b Endpoint) bool {
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	if a.URL != b.URL {
+		return a.URL < b.URL
+	}
+	if a.Method != b.Method {
+		return a.Method < b.Method
+	}
+	if a.MethodProvenance != b.MethodProvenance {
+		return a.MethodProvenance < b.MethodProvenance
+	}
+	if a.Pattern != b.Pattern {
+		return a.Pattern < b.Pattern
+	}
+	if a.Partial != b.Partial {
+		return !a.Partial
+	}
+	if a.AuthContext != b.AuthContext {
+		return a.AuthContext < b.AuthContext
+	}
+	if len(a.Sources) != len(b.Sources) {
+		return len(a.Sources) < len(b.Sources)
+	}
+	for i := range a.Sources {
+		if sourceLess(a.Sources[i], b.Sources[i]) {
+			return true
+		}
+		if sourceLess(b.Sources[i], a.Sources[i]) {
+			return false
+		}
+	}
+	return false
+}
+
+func sourceLess(a, b EndpointSource) bool {
+	if a.Type != b.Type {
+		return a.Type < b.Type
+	}
+	if a.File != b.File {
+		return a.File < b.File
+	}
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	return !a.Inline && b.Inline
+}
+
 func cloneEndpoint(e Endpoint) Endpoint {
 	clone := e
 	clone.Parameters = append([]Parameter(nil), e.Parameters...)
 	clone.Observations = append([]string(nil), e.Observations...)
 	clone.Classes = append([]Class(nil), e.Classes...)
+	clone.Sources = append([]EndpointSource(nil), e.Sources...)
 	if e.Forms != nil {
 		clone.Forms = make([]Form, len(e.Forms))
 		for i, f := range e.Forms {
