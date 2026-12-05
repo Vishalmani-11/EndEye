@@ -61,15 +61,32 @@ const (
 	SourceManual Source = "manual"
 )
 
+// jsSourceTypes is the fixed set of additive JavaScript call-source types
+// emitted by the analysis layer. Keep it in sync with the JavaScript call
+// kinds; endpoint deliberately does not import internal/javascript.
+var jsSourceTypes = map[Source]struct{}{
+	"js:fetch":        {},
+	"js:xhr":          {},
+	"js:axios":        {},
+	"js:jquery":       {},
+	"js:angular":      {},
+	"js:websocket":    {},
+	"js:eventsource":  {},
+	"js:navigation":   {},
+	"js:router":       {},
+	"js:client-route": {},
+}
+
 // Valid reports whether s is a known source. JavaScript call provenance uses
-// additive "js:<kind>" values so a source keeps the original call type without
-// widening the top-level Source field.
+// the fixed additive "js:<kind>" set above so a source keeps the original call
+// type without accepting arbitrary js-prefixed values.
 func (s Source) Valid() bool {
 	switch s {
 	case SourceHTML, SourceForm, SourceJS, SourceHeader, SourceManual:
 		return true
 	default:
-		return strings.HasPrefix(string(s), "js:") && len(s) > len("js:")
+		_, ok := jsSourceTypes[s]
+		return ok
 	}
 }
 
