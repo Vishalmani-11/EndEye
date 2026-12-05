@@ -4,6 +4,7 @@ package discovery
 
 import (
 	"errors"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -203,6 +204,7 @@ func endpointKey(e endpoint.Endpoint) string {
 // inferredKey is deliberately disjoint from endpointKey. Client routes and
 // pattern endpoints are identified by their raw pattern because NormalizeURL
 // clears fragments and escapes braces. Concrete paths use the normalized URL.
+// The origin keeps the same pattern on different hosts distinct.
 func inferredKey(e endpoint.Endpoint) string {
 	identity := e.URL
 	if e.Pattern != "" {
@@ -213,8 +215,16 @@ func inferredKey(e endpoint.Endpoint) string {
 		partial = "1"
 	}
 	return "inferred\x00" + string(e.Kind) + "\x00" + string(e.Method) + "\x00" +
-		string(e.MethodProvenance) + "\x00" + identity + "\x00" +
-		string(e.AuthContext) + "\x00" + partial
+		string(e.MethodProvenance) + "\x00" + inferredOrigin(e.URL) + "\x00" +
+		identity + "\x00" + string(e.AuthContext) + "\x00" + partial
+}
+
+func inferredOrigin(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 }
 
 func mergeEndpoint(existing, incoming endpoint.Endpoint) endpoint.Endpoint {

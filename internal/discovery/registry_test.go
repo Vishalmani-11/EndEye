@@ -93,6 +93,45 @@ func TestRegistryClientRouteDoesNotMergeWithObserved(t *testing.T) {
 	}
 }
 
+func TestRegistryInferredKeyIncludesOrigin(t *testing.T) {
+	pattern := "/api/users/{id}"
+	tests := []struct {
+		name string
+		add  []endpoint.Endpoint
+		want int
+	}{
+		{
+			name: "same pattern on two hosts stays two endpoints",
+			add: []endpoint.Endpoint{
+				inferredCall("https://a.example/", pattern, endpoint.MethodGET, endpoint.MethodProvenanceDefault, "https://a.example/app.js", 1),
+				inferredCall("https://b.example/", pattern, endpoint.MethodGET, endpoint.MethodProvenanceDefault, "https://b.example/app.js", 1),
+			},
+			want: 2,
+		},
+		{
+			name: "same pattern on one host stays one endpoint",
+			add: []endpoint.Endpoint{
+				inferredCall("https://a.example/", pattern, endpoint.MethodGET, endpoint.MethodProvenanceDefault, "https://a.example/app.js", 1),
+				inferredCall("https://a.example/", pattern, endpoint.MethodGET, endpoint.MethodProvenanceDefault, "https://a.example/other.js", 2),
+			},
+			want: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := NewRegistry()
+			for _, e := range tt.add {
+				if err := r.Add(e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := len(r.Snapshot().Inferred()); got != tt.want {
+				t.Fatalf("Inferred() length = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestRegistryInferredDedupAndSources(t *testing.T) {
 	first := inferredCall("https://example.com/api/users", "", endpoint.MethodGET, endpoint.MethodProvenanceObserved, "https://example.com/app.js", 20)
 	second := inferredCall("https://example.com/api/users", "", endpoint.MethodGET, endpoint.MethodProvenanceObserved, "https://example.com/app.js", 10)
