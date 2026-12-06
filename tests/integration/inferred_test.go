@@ -271,10 +271,18 @@ func TestInferredEndpointsEndToEnd(t *testing.T) {
 			t.Fatalf("final snapshot/result leaked %q", forbidden)
 		}
 	}
-	for _, forbidden := range []string{"Inferred", "cdn.example.net", "cdn2.example.net", "SECRET", "/api/"} {
+	// Step 5 intentionally displays inferred endpoints in the terminal
+	// inventory. Secrets, external hosts/paths, and inferred metadata still
+	// must not leak, and inferred paths must not leak outside the inventory.
+	inventory := endpointIntelligenceSection(full.stdout)
+	outsideInventory := strings.Replace(full.stdout, inventory, "", 1)
+	for _, forbidden := range []string{"Inferred", "cdn.example.net", "cdn2.example.net", "SECRET"} {
 		if strings.Contains(full.stdout+full.stderr, forbidden) {
 			t.Fatalf("terminal output leaked %q:\nstdout=%s\nstderr=%s", forbidden, full.stdout, full.stderr)
 		}
+	}
+	if strings.Contains(outsideInventory+full.stderr, "/api/") {
+		t.Fatalf("inferred path leaked outside the inventory:\nstdout=%s\nstderr=%s", full.stdout, full.stderr)
 	}
 }
 

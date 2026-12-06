@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"endeye/internal/analysis"
 	"endeye/internal/auth"
 	"endeye/internal/config"
 	"endeye/internal/core"
@@ -65,6 +66,9 @@ func writeSummary(w io.Writer, o scanOutcome) error {
 		}
 	}
 
+	b.WriteString("\n")
+	writeEndpointSection(&b, analysis.BuildEndpointView(o.snapshot, o.findings, o.result))
+
 	if len(o.findings) == 0 {
 		b.WriteString("No findings match the filter criteria.\n")
 	} else {
@@ -111,7 +115,22 @@ func writeFinding(b *bytes.Buffer, finding findings.Finding, colors terminal.Col
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			fmt.Fprintf(b, "    Detail[%s]: %s\n", text(key), text(finding.Evidence.Details[key]))
+			value := finding.Evidence.Details[key]
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			// F7: the terminal already shows URL, Location and the observed
+			// summary. Repeating them as Detail lines is noise; reports keep
+			// every field. Evidence.Observed is stored as the summary and as
+			// the "observed" detail by findings.BuildEvidence.
+			if value == finding.URL ||
+				value == findings.SafeURL(finding.URL) ||
+				value == finding.Evidence.Location ||
+				value == finding.Evidence.Summary ||
+				value == finding.Evidence.Details["observed"] {
+				continue
+			}
+			fmt.Fprintf(b, "    Detail[%s]: %s\n", text(key), text(value))
 		}
 	}
 	if finding.Remediation != "" {

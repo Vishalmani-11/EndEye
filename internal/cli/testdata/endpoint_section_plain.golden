@@ -1,0 +1,11 @@
+ENDPOINT INTELLIGENCE
+---------------------
+Endpoints: 2 | Pages: 1 | Forms: 1 | JS-derived: 1
+Client routes: 0 | WebSockets: 0 | Partial routes: 0
+Query parameter names: 2 | Leads: 3 | External references: 1
+Vendor files skipped: 1 | Static assets not listed: 1 | Unattached findings: 1
+METHOD         ENDPOINT                          SOURCE                                           PARAMS   LEADS                                         FINDINGS
+GET            https://example.com/page?q&token  html:https://example.com/page:1                  q,token  input-handling-candidate(q),xss-candidate(q)  xss:1
+GET (default)  /api/users/{id}                   js:fetch:https://example.com/app.js:2 (+1 more)  id       access-control-candidate({id})                -
+Legend: GET (default) = method inferred from a JavaScript call; ? = method unknown; route = client-side route; WS = WebSocket.
+
