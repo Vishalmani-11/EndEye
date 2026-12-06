@@ -20,6 +20,12 @@ const (
 	MaxTokens = 200000
 	// maxEvidenceLine bounds the line number stored in evidence.
 	maxEvidenceLine = 1 << 30
+
+	// minifiedLineBytes marks a source with an unusually long line.
+	minifiedLineBytes = 1000
+	// minifiedFileBytes and minifiedFileLines mark a compact bundle.
+	minifiedFileBytes = 4096
+	minifiedFileLines = 3
 )
 
 // File summarizes one analyzed source.
@@ -30,6 +36,7 @@ type File struct {
 	Lines     int
 	Truncated bool
 	Vendor    bool
+	Minified  bool
 }
 
 // Route is a statically visible path.
@@ -137,6 +144,7 @@ func Analyze(scripts []observation.Script) Report {
 			file.URL = script.SourceURL
 		}
 		file.Vendor = isVendorSource(file.URL, source)
+		file.Minified = isMinifiedSource(file.URL, file.Bytes, file.Lines, source)
 		if file.Vendor {
 			report.VendorFiles++
 		}
@@ -158,6 +166,23 @@ func lineCount(source string) int {
 		return 0
 	}
 	return strings.Count(source, "\n") + 1
+}
+
+// isMinifiedSource classifies sources whose formatting makes conservative
+// source-to-sink tracing unreliable. The URL check uses only the path, never
+// the query or fragment.
+func isMinifiedSource(scriptURL string, bytes, lines int, source string) bool {
+	if parsed, err := url.Parse(strings.TrimSpace(scriptURL)); err == nil {
+		if strings.Contains(strings.ToLower(parsed.Path), ".min.") {
+			return true
+		}
+	}
+	for _, line := range strings.Split(source, "\n") {
+		if len(line) > minifiedLineBytes {
+			return true
+		}
+	}
+	return bytes >= minifiedFileBytes && lines <= minifiedFileLines
 }
 
 func scanSource(source, fileURL string, inline, vendor bool, report *Report) {

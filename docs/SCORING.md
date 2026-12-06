@@ -32,6 +32,7 @@ CLI exit code.
 | Indicator | Status | Severity | Confidence | Result |
 | --- | --- | --- | --- | --- |
 | `xss.reflection.unencoded` | potential | medium | medium | Finding |
+| `xss.reflection.rcdata_unencoded` | potential | medium | medium | Finding |
 | `xss.reflection.encoded_neutralized` | discovered | informational | low | Observation |
 | `xss.reflection.short_or_common` | discovered | informational | low | Observation |
 | `xss.dom.sink_only` | discovered | informational | low | Finding |
@@ -79,6 +80,29 @@ The government-identifier and financial-identifier rows are additional
 conservative indicators permitted by the module rules ("other identifiers:
 only with checksum or strong context"). The remaining rows implement the M3
 table exactly.
+
+## XSS RCDATA reflection
+
+A reflection inside `<title>` or `<textarea>` uses the
+`xss.reflection.rcdata_unencoded` row. Its observed text states that breaking
+out of RCDATA requires the matching closing tag (`</title>` or `</textarea>`).
+Status, severity, and confidence match the general unencoded-reflection row.
+
+## XSS DOM minified and vendor cap
+
+Minified and known-library scripts are inventoried but not traced as data
+flows. `javascript.File.Minified` is true when the URL path contains `.min.`,
+any source line is longer than 1000 bytes, or the source is at least 4096 bytes
+with at most 3 lines. Vendor detection is unchanged.
+
+For a file with `Vendor` or `Minified` true, the XSS analyzer never emits
+`xss.dom.source_eval` or `xss.dom.source_sink_flow`. When the file contains both
+a browser-controlled source and a DOM sink, it emits at most one
+`xss.dom.source_sink_same_file` finding at the existing suspected / low / low
+level. The evidence states that flow could not be established because the code
+is minified or a known library; the same-file scoring row records the same
+reason. This prevents a medium finding from a "same statement" match on
+minified or library code.
 
 ## CSRF state-changing indicators
 

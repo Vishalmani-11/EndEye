@@ -58,6 +58,7 @@ func TestScoringTableRowsAreValidAndPassive(t *testing.T) {
 func TestScoringTableCoversM3Rows(t *testing.T) {
 	required := []Indicator{
 		XSSReflectionUnencoded,
+		XSSReflectionRCDATA,
 		XSSReflectionEncoded,
 		XSSReflectionShortOrCommon,
 		XSSDOMSinkOnly,
@@ -117,6 +118,7 @@ func TestScoringTableMatchesSpecifiedValues(t *testing.T) {
 		finding    bool
 	}{
 		{XSSReflectionUnencoded, StatusPotential, SeverityMedium, ConfidenceMedium, true},
+		{XSSReflectionRCDATA, StatusPotential, SeverityMedium, ConfidenceMedium, true},
 		{XSSReflectionEncoded, StatusDiscovered, SeverityInformational, ConfidenceLow, false},
 		{XSSReflectionShortOrCommon, StatusDiscovered, SeverityInformational, ConfidenceLow, false},
 		{XSSDOMSinkOnly, StatusDiscovered, SeverityInformational, ConfidenceLow, true},
@@ -171,6 +173,18 @@ func TestScoringTableMatchesSpecifiedValues(t *testing.T) {
 					rule, tt.status, tt.severity, tt.confidence, tt.finding)
 			}
 		})
+	}
+}
+
+func TestScoringTableExplainsMinifiedAndVendorDOMCap(t *testing.T) {
+	rule, ok := RuleFor(XSSDOMSourceSinkSameFile)
+	if !ok {
+		t.Fatal("same-file rule missing")
+	}
+	for _, want := range []string{"minified", "known-library"} {
+		if !strings.Contains(rule.CannotConclude, want) {
+			t.Fatalf("cannot-conclude text does not mention %q: %q", want, rule.CannotConclude)
+		}
 	}
 }
 

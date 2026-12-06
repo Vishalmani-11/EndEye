@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"endeye/internal/observation"
 )
 
 func TestAnalyzeStaticJavaScript(t *testing.T) {
@@ -70,6 +72,63 @@ location.href = "/next";
 	}
 	if !tainted || !plain {
 		t.Fatalf("redirects = %+v", report.Redirects)
+	}
+}
+
+func TestAnalyzeMarksMinifiedFiles(t *testing.T) {
+	tests := []struct {
+		name   string
+		url    string
+		source string
+		want   bool
+	}{
+		{
+			name:   "minified path",
+			url:    "https://cdn.example/assets/app.min.js?v=1",
+			source: `const q=location.hash;document.body.innerHTML=q;`,
+			want:   true,
+		},
+		{
+			name:   "line longer than threshold",
+			url:    "https://example.com/app.js",
+			source: strings.Repeat("a", 1001),
+			want:   true,
+		},
+		{
+			name:   "line at threshold",
+			url:    "https://example.com/app.js",
+			source: strings.Repeat("a", 1000),
+			want:   false,
+		},
+		{
+			name:   "large compact source",
+			url:    "https://example.com/app.js",
+			source: strings.Repeat("a", 4096),
+			want:   true,
+		},
+		{
+			name:   "three short lines",
+			url:    "https://example.com/app.js",
+			source: strings.Repeat("a", 1000) + "\n" + strings.Repeat("b", 1000) + "\n" + strings.Repeat("c", 1000),
+			want:   false,
+		},
+		{
+			name:   "ordinary multiline source",
+			url:    "https://example.com/app.js",
+			source: "const q = location.hash;\ndocument.body.innerHTML = q;\n",
+			want:   false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := Analyze([]observation.Script{{URL: tt.url, Source: tt.source}})
+			if len(report.Files) != 1 {
+				t.Fatalf("files = %+v", report.Files)
+			}
+			if got := report.Files[0].Minified; got != tt.want {
+				t.Fatalf("Minified = %v, want %v (file %+v)", got, tt.want, report.Files[0])
+			}
+		})
 	}
 }
 

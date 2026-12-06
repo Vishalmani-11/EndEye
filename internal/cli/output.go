@@ -114,11 +114,18 @@ func writeFinding(b *bytes.Buffer, finding findings.Finding, colors terminal.Col
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
+		seenValues := make(map[string]struct{}, len(keys))
 		for _, key := range keys {
 			value := finding.Evidence.Details[key]
 			if strings.TrimSpace(value) == "" {
 				continue
 			}
+			// F7b: only the first Detail by sorted key is printed when several
+			// keys share a value. Reports keep every field.
+			if _, exists := seenValues[value]; exists {
+				continue
+			}
+			seenValues[value] = struct{}{}
 			// F7: the terminal already shows URL, Location and the observed
 			// summary. Repeating them as Detail lines is noise; reports keep
 			// every field. Evidence.Observed is stored as the summary and as

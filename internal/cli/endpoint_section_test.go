@@ -59,6 +59,39 @@ func goldenEndpointView() analysis.EndpointView {
 	}
 }
 
+func TestWriteFindingSkipsDuplicateDetailValues(t *testing.T) {
+	const note = "Modern browsers default to Lax-like behavior when SameSite is absent; this is not a vulnerability claim."
+	finding := findings.Finding{
+		Title:      "duplicate detail values",
+		Module:     "csrf",
+		URL:        "https://example.com/",
+		Method:     endpoint.MethodGET,
+		Status:     findings.StatusDiscovered,
+		Severity:   findings.SeverityInformational,
+		Confidence: findings.ConfidenceMedium,
+		Evidence: findings.Evidence{
+			Summary: "cookie observation",
+			Details: map[string]string{
+				"browser_note":     note,
+				"cannot_conclude":  note,
+				"detection_method": "passive cookie analysis",
+			},
+		},
+	}
+	var b bytes.Buffer
+	writeFinding(&b, finding, terminal.NewColorMapForMode(terminal.ColorNone))
+	got := b.String()
+	if !strings.Contains(got, "Detail[browser_note]: "+note) {
+		t.Fatalf("first sorted duplicate was not printed: %q", got)
+	}
+	if strings.Contains(got, "Detail[cannot_conclude]") {
+		t.Fatalf("duplicate detail value was printed twice: %q", got)
+	}
+	if !strings.Contains(got, "Detail[detection_method]: passive cookie analysis") {
+		t.Fatalf("distinct detail missing: %q", got)
+	}
+}
+
 func TestWriteEndpointSectionGolden(t *testing.T) {
 	var b bytes.Buffer
 	writeEndpointSection(&b, goldenEndpointView())

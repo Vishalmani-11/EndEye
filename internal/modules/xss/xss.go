@@ -162,11 +162,17 @@ func queryValues(raw string) url.Values {
 
 func reflectionFinding(in core.ScanInput, page endpoint.Endpoint, obs observation.Response, parameter string, ref reflection) (findings.Finding, error) {
 	url := findings.SafeURL(page.URL)
+	indicator := findings.XSSReflectionUnencoded
+	observed := "The query value was observed unencoded in an HTML " + ref.context + " context. No executable payload was sent."
+	if ref.context == "RCDATA text" {
+		indicator = findings.XSSReflectionRCDATA
+		observed = "The query value was observed unencoded in an HTML RCDATA (title/textarea) context. Breaking out requires injecting the matching closing tag. No executable payload was sent."
+	}
 	evidence := findings.BuildEvidence(findings.EvidenceInput{
 		DetectionMethod: "passive response-body reflection comparison",
 		SourceURL:       url,
 		Location:        "query parameter " + parameter + " at response body " + url + ":" + strconv.Itoa(ref.line),
-		Observed:        "The query value was observed unencoded in an HTML " + ref.context + " context. No executable payload was sent.",
+		Observed:        observed,
 		Extra: map[string]string{
 			"parameter":      parameter,
 			"context":        ref.context,
@@ -175,7 +181,7 @@ func reflectionFinding(in core.ScanInput, page endpoint.Endpoint, obs observatio
 			"body_truncated": strconv.FormatBool(obs.Truncated),
 		},
 	})
-	return scoredFinding(in, findings.XSSReflectionUnencoded, url, page.Method, parameter, evidence,
+	return scoredFinding(in, indicator, url, page.Method, parameter, evidence,
 		"Apply context-appropriate output encoding (HTML, attribute, JavaScript, and URL), validate input, and add a restrictive Content Security Policy.")
 }
 
@@ -403,6 +409,9 @@ func normalizeField(name string) string {
 
 type domFile struct {
 	URL           string
+	Inline        bool
+	Vendor        bool
+	Minified      bool
 	Sources       []string
 	Sinks         []javascript.SinkRef
 	Relationships []javascript.Relationship
@@ -421,6 +430,16 @@ func (a *Analyzer) analyzeDOM(in core.ScanInput, report javascript.Report, add f
 			files[url] = file
 		}
 		return file, true
+	}
+
+	for _, script := range report.Files {
+		file, ok := fileFor(script.URL)
+		if !ok {
+			continue
+		}
+		file.Inline = file.Inline || script.Inline
+		file.Vendor = file.Vendor || script.Vendor
+		file.Minified = file.Minified || script.Minified
 	}
 
 	for _, source := range report.Sources {
@@ -443,11 +462,14 @@ func (a *Analyzer) analyzeDOM(in core.ScanInput, report javascript.Report, add f
 			continue
 		}
 		file.Relationships = append(file.Relationships, rel)
+		if file.Vendor || file.Minified {
+			continue
+		}
 		indicator := findings.XSSDOMSourceSinkFlow
 		if evalLikeSink(rel.Sink) {
 			indicator = findings.XSSDOMSourceEval
 		}
-		finding, err := relationshipFinding(in, rel, indicator)
+		finding, err := relationshipFinding(in, rel, indicator, file.Inline)
 		if err := add(finding, err); err != nil {
 			return err
 		}
@@ -460,6 +482,13 @@ func (a *Analyzer) analyzeDOM(in core.ScanInput, report javascript.Report, add f
 	sort.Strings(urls)
 	for _, url := range urls {
 		file := files[url]
+		if (file.Vendor || file.Minified) && len(file.Sources) > 0 && len(file.Sinks) > 0 {
+			finding, err := sameFileFinding(in, file, file.Sources, uniqueSinkNames(file.Sinks), domSuppressionReason(file))
+			if err := add(finding, err); err != nil {
+				return err
+			}
+			continue
+		}
 		covered := make(map[string]struct{})
 		for _, rel := range file.Relationships {
 			covered[rel.Sink+"\x00"+strconv.Itoa(rel.Line)] = struct{}{}
@@ -475,7 +504,7 @@ func (a *Analyzer) analyzeDOM(in core.ScanInput, report javascript.Report, add f
 			if len(unconnected) == 0 {
 				continue
 			}
-			finding, err := sameFileFinding(in, file.URL, file.Sources, unconnected)
+			finding, err := sameFileFinding(in, file, file.Sources, unconnected, "")
 			if err := add(finding, err); err != nil {
 				return err
 			}
@@ -485,7 +514,7 @@ func (a *Analyzer) analyzeDOM(in core.ScanInput, report javascript.Report, add f
 			if _, ok := covered[sink.Name+"\x00"+strconv.Itoa(sink.Line)]; ok {
 				continue
 			}
-			finding, err := sinkOnlyFinding(in, sink)
+			finding, err := sinkOnlyFinding(in, sink, file.Inline)
 			if err := add(finding, err); err != nil {
 				return err
 			}
@@ -494,12 +523,12 @@ func (a *Analyzer) analyzeDOM(in core.ScanInput, report javascript.Report, add f
 	return nil
 }
 
-func relationshipFinding(in core.ScanInput, rel javascript.Relationship, indicator findings.Indicator) (findings.Finding, error) {
+func relationshipFinding(in core.ScanInput, rel javascript.Relationship, indicator findings.Indicator, inline bool) (findings.Finding, error) {
 	url := findings.SafeURL(rel.URL)
 	evidence := findings.BuildEvidence(findings.EvidenceInput{
 		DetectionMethod: "static source-to-sink association",
 		SourceURL:       url,
-		Location:        "script " + url + ":" + strconv.Itoa(rel.Line),
+		Location:        scriptLocation(url, inline, rel.Line),
 		Observed:        "Static JavaScript analysis associated a browser-controlled source (" + rel.Source + ") with a DOM sink (" + rel.Sink + "). JavaScript was not executed.",
 		Extra: map[string]string{
 			"source":          rel.Source,
@@ -511,12 +540,17 @@ func relationshipFinding(in core.ScanInput, rel javascript.Relationship, indicat
 		"Avoid passing browser-controlled data to HTML or script sinks. Use textContent and safe DOM APIs, encode by context, and add a restrictive Content Security Policy.")
 }
 
-func sameFileFinding(in core.ScanInput, url string, sources, sinks []string) (findings.Finding, error) {
+func sameFileFinding(in core.ScanInput, file *domFile, sources, sinks []string, reason string) (findings.Finding, error) {
+	url := findings.SafeURL(file.URL)
+	observed := "A script contains browser-controlled sources and DOM sinks, but no traceable data flow was established. JavaScript was not executed."
+	if reason != "" {
+		observed = "A script contains browser-controlled sources and DOM sinks, but no traceable data flow was established because " + reason + ". JavaScript was not executed."
+	}
 	evidence := findings.BuildEvidence(findings.EvidenceInput{
 		DetectionMethod: "static per-file source and sink inventory",
 		SourceURL:       url,
-		Location:        "script " + url,
-		Observed:        "A script contains browser-controlled sources and DOM sinks, but no traceable data flow was established. JavaScript was not executed.",
+		Location:        scriptLocation(url, file.Inline, 0),
+		Observed:        observed,
 		Extra: map[string]string{
 			"sources": strings.Join(sources, ", "),
 			"sinks":   strings.Join(sinks, ", "),
@@ -526,12 +560,12 @@ func sameFileFinding(in core.ScanInput, url string, sources, sinks []string) (fi
 		"Trace the data flow manually; prefer safe DOM APIs and context-appropriate encoding for any value that reaches a sink.")
 }
 
-func sinkOnlyFinding(in core.ScanInput, sink javascript.SinkRef) (findings.Finding, error) {
+func sinkOnlyFinding(in core.ScanInput, sink javascript.SinkRef, inline bool) (findings.Finding, error) {
 	url := findings.SafeURL(sink.URL)
 	evidence := findings.BuildEvidence(findings.EvidenceInput{
 		DetectionMethod: "static DOM sink inventory",
 		SourceURL:       url,
-		Location:        "script " + url + ":" + strconv.Itoa(sink.Line),
+		Location:        scriptLocation(url, inline, sink.Line),
 		Observed:        "A potentially dangerous DOM sink (" + sink.Name + ") was observed without a browser-controlled source in the same script. JavaScript was not executed.",
 		Extra: map[string]string{
 			"sink": sink.Name,
@@ -539,6 +573,36 @@ func sinkOnlyFinding(in core.ScanInput, sink javascript.SinkRef) (findings.Findi
 	})
 	return scoredFinding(in, findings.XSSDOMSinkOnly, url, endpoint.MethodGET, "", evidence,
 		"Review the data flow into this sink and replace it with a safe DOM API where possible.")
+}
+
+func scriptLocation(url string, inline bool, line int) string {
+	location := "script " + url
+	if inline {
+		location = "inline script on " + url
+	}
+	if line > 0 {
+		location += ":" + strconv.Itoa(line)
+	}
+	return location
+}
+
+func domSuppressionReason(file *domFile) string {
+	switch {
+	case file.Vendor && file.Minified:
+		return "the code is minified and a known library"
+	case file.Vendor:
+		return "the code is a known library"
+	default:
+		return "the code is minified"
+	}
+}
+
+func uniqueSinkNames(sinks []javascript.SinkRef) []string {
+	var out []string
+	for _, sink := range sinks {
+		out = appendUnique(out, sink.Name)
+	}
+	return out
 }
 
 func evalLikeSink(name string) bool {

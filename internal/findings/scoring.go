@@ -9,6 +9,7 @@ type Indicator string
 const (
 	// XSS indicators.
 	XSSReflectionUnencoded     Indicator = "xss.reflection.unencoded"
+	XSSReflectionRCDATA        Indicator = "xss.reflection.rcdata_unencoded"
 	XSSReflectionEncoded       Indicator = "xss.reflection.encoded_neutralized"
 	XSSReflectionShortOrCommon Indicator = "xss.reflection.short_or_common"
 	XSSDOMSinkOnly             Indicator = "xss.dom.sink_only"
@@ -78,11 +79,12 @@ type ScoreRule struct {
 var scoringTable = []ScoreRule{
 	// XSS.
 	{XSSReflectionUnencoded, StatusPotential, SeverityMedium, ConfidenceMedium, "Reflected input in an executable HTML context", true, "Passive reflection does not prove script execution; a browser and a controlled active check are required."},
+	{XSSReflectionRCDATA, StatusPotential, SeverityMedium, ConfidenceMedium, "Reflected input in HTML RCDATA context (title/textarea)", true, "Passive reflection does not prove that the matching closing tag can be injected or that script executes; a browser and a controlled active check are required."},
 	{XSSReflectionEncoded, StatusDiscovered, SeverityInformational, ConfidenceLow, "Reflected input with observed contextual encoding", false, "Encoding was observed, but it does not prove safety in every browser or context."},
 	{XSSReflectionShortOrCommon, StatusDiscovered, SeverityInformational, ConfidenceLow, "Short or common reflected value", false, "A short or numeric value is too common to attribute to the tested input."},
 	{XSSDOMSinkOnly, StatusDiscovered, SeverityInformational, ConfidenceLow, "Potentially unsafe DOM sink observed", true, "A sink name alone is not evidence that attacker-controlled data reaches it."},
 	{XSSDOMSourceSinkFlow, StatusSuspected, SeverityMedium, ConfidenceMedium, "Potential DOM source-to-sink flow", true, "Static source and sink are associated, but JavaScript was not executed and the runtime value is unknown."},
-	{XSSDOMSourceSinkSameFile, StatusSuspected, SeverityLow, ConfidenceLow, "DOM source and sink in the same file without a traceable flow", true, "Both ends exist in one file, but no traceable data flow was established."},
+	{XSSDOMSourceSinkSameFile, StatusSuspected, SeverityLow, ConfidenceLow, "DOM source and sink in the same file without a traceable flow", true, "Both ends exist in one file, but no traceable data flow was established; minified or known-library code cannot be traced conservatively."},
 	{XSSDOMSourceEval, StatusSuspected, SeverityMedium, ConfidenceMedium, "Browser-controlled input reaches a code-execution sink", true, "Static analysis cannot prove the input reaches the sink at runtime or bypasses sanitization."},
 	{XSSStoredLead, StatusSuspected, SeverityMedium, ConfidenceLow, "Potential stored-input output location", true, "No form was submitted and no stored value was observed; the relationship is a lead only."},
 	{XSSEditEndpointOnly, StatusDiscovered, SeverityInformational, ConfidenceLow, "Edit or profile endpoint observed", false, "An edit or profile endpoint alone is not evidence of stored XSS."},

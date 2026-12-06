@@ -387,6 +387,165 @@ func TestAnalyzeDOMSinkWithoutRelationship(t *testing.T) {
 	}
 }
 
+func TestAnalyzeDOMCapsMinifiedAndVendorFindings(t *testing.T) {
+	tests := []struct {
+		name       string
+		scriptURL  string
+		source     string
+		wantReason string
+	}{
+		{
+			name:       "minified",
+			scriptURL:  "https://example.com/app.min.js",
+			source:     `var q=location.hash;setTimeout(q,100);`,
+			wantReason: "minified",
+		},
+		{
+			name:       "vendor",
+			scriptURL:  "https://example.com/assets/jquery.js",
+			source:     `var q=location.hash;document.body.innerHTML=q;`,
+			wantReason: "known library",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			script := observation.Script{URL: tt.scriptURL, Source: tt.source}
+			page := xssPage("https://example.com/page", nil, nil)
+			found, err := New().Analyze(context.Background(), xssInput([]endpoint.Endpoint{page},
+				`<html>page</html>`, []observation.Script{script}, true))
+			if err != nil {
+				t.Fatalf("Analyze() error = %v", err)
+			}
+			if len(found) != 1 {
+				t.Fatalf("findings = %+v", found)
+			}
+			finding := found[0]
+			if finding.Evidence.Details["finding_type"] != "xss.dom.source_sink_same_file" {
+				t.Fatalf("finding = %+v", finding)
+			}
+			if finding.Status != "suspected" || finding.Severity != "low" || finding.Confidence != "low" {
+				t.Fatalf("finding = %+v", finding)
+			}
+			if !strings.Contains(finding.Evidence.Summary, tt.wantReason) {
+				t.Fatalf("evidence does not explain suppression: %q", finding.Evidence.Summary)
+			}
+		})
+	}
+}
+
+func TestAnalyzeDOMKeepsFlowForRegularScript(t *testing.T) {
+	script := observation.Script{
+		URL:    "https://example.com/app.js",
+		Source: `const q = location.hash; document.body.innerHTML = q;`,
+	}
+	page := xssPage("https://example.com/page", nil, nil)
+	found, err := New().Analyze(context.Background(), xssInput([]endpoint.Endpoint{page},
+		`<html>page</html>`, []observation.Script{script}, true))
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(found) != 1 {
+		t.Fatalf("findings = %+v", found)
+	}
+	finding := found[0]
+	if finding.Evidence.Details["finding_type"] != "xss.dom.source_sink_flow" {
+		t.Fatalf("finding = %+v", finding)
+	}
+	if finding.Status != "suspected" || finding.Severity != "medium" || finding.Confidence != "medium" {
+		t.Fatalf("finding = %+v", finding)
+	}
+}
+
+func TestAnalyzeDOMScriptLocations(t *testing.T) {
+	tests := []struct {
+		name         string
+		scriptURL    string
+		inline       bool
+		source       string
+		wantLocation string
+	}{
+		{
+			name:         "external flow",
+			scriptURL:    "https://example.com/app.js",
+			source:       `const q = location.hash; document.body.innerHTML = q;`,
+			wantLocation: "script https://example.com/app.js:1",
+		},
+		{
+			name:         "inline flow",
+			scriptURL:    "https://example.com/page",
+			inline:       true,
+			source:       `const q = location.hash; document.body.innerHTML = q;`,
+			wantLocation: "inline script on https://example.com/page:1",
+		},
+		{
+			name:         "external same-file without line",
+			scriptURL:    "https://example.com/app.js",
+			source:       `const q = location.hash; document.body.innerHTML = "<b>static</b>";`,
+			wantLocation: "script https://example.com/app.js",
+		},
+		{
+			name:         "inline sink only",
+			scriptURL:    "https://example.com/page",
+			inline:       true,
+			source:       `document.body.innerHTML = "<b>static</b>";`,
+			wantLocation: "inline script on https://example.com/page:1",
+		},
+		{
+			name:         "inline same-file without line",
+			scriptURL:    "https://example.com/page",
+			inline:       true,
+			source:       `const q = location.hash; document.body.innerHTML = "<b>static</b>";`,
+			wantLocation: "inline script on https://example.com/page",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			script := observation.Script{URL: tt.scriptURL, Inline: tt.inline, Source: tt.source}
+			page := xssPage("https://example.com/page", nil, nil)
+			found, err := New().Analyze(context.Background(), xssInput([]endpoint.Endpoint{page},
+				`<html>page</html>`, []observation.Script{script}, true))
+			if err != nil {
+				t.Fatalf("Analyze() error = %v", err)
+			}
+			if len(found) != 1 {
+				t.Fatalf("findings = %+v", found)
+			}
+			if got := found[0].Evidence.Location; got != tt.wantLocation {
+				t.Fatalf("location = %q, want %q", got, tt.wantLocation)
+			}
+		})
+	}
+}
+
+func TestAnalyzeRCDATAReflection(t *testing.T) {
+	for _, tag := range []string{"title", "textarea"} {
+		t.Run(tag, func(t *testing.T) {
+			page := xssPage("https://example.com/search?q=hello", queryParam("q"), nil)
+			body := `<html><` + tag + `>hello</` + tag + `></html>`
+			found, err := New().Analyze(context.Background(), xssInput([]endpoint.Endpoint{page}, body, nil, true))
+			if err != nil {
+				t.Fatalf("Analyze() error = %v", err)
+			}
+			if len(found) != 1 {
+				t.Fatalf("findings = %+v", found)
+			}
+			finding := found[0]
+			if finding.Title != "Reflected input in HTML RCDATA context (title/textarea)" {
+				t.Fatalf("title = %q", finding.Title)
+			}
+			if finding.Evidence.Details["finding_type"] != "xss.reflection.rcdata_unencoded" {
+				t.Fatalf("finding_type = %q", finding.Evidence.Details["finding_type"])
+			}
+			if finding.Status != "potential" || finding.Severity != "medium" || finding.Confidence != "medium" {
+				t.Fatalf("finding = %+v", finding)
+			}
+			if !strings.Contains(finding.Evidence.Summary, "matching closing tag") {
+				t.Fatalf("observed text does not explain RCDATA breakout: %q", finding.Evidence.Summary)
+			}
+		})
+	}
+}
+
 func TestAnalyzeSkipsInvalidScriptURL(t *testing.T) {
 	script := observation.Script{
 		URL:    "inline://source",
