@@ -80,6 +80,31 @@ conservative indicators permitted by the module rules ("other identifiers:
 only with checksum or strong context"). The remaining rows implement the M3
 table exactly.
 
+## CSRF state-changing indicators
+
+The CSRF analyzer derives state-changing evidence only from the form itself,
+never from the host, port, query string, or unrelated page content.
+
+- **GET forms** use only field names, and only action verbs: `delete`,
+  `remove`, `update`, `modify`, `edit`, `save`, `create`, `add`, `transfer`,
+  `cancel`, `refund`, `reset`, `approve`, `reject`, `revoke`, `grant`,
+  `assign`, `purge`, `destroy`, `restore`, `archive`, `publish`, `subscribe`,
+  `unsubscribe`, `activate`, `deactivate`, `enable`, `disable`, `confirm`,
+  `invite`, `checkout`, `pay`. Nouns such as `email`, `username`, `account`,
+  `profile`, `password`, `order`, or `settings` never make a GET form
+  state-changing by themselves, and a GET action path is never evidence. A GET
+  form with no qualifying indicator is recorded as an observation, not a
+  finding.
+- **POST, PUT, PATCH, and DELETE forms** use the existing keyword list in field
+  names and whole-word matches in action path segments. Path segments are split
+  on `/`, `-`, `_`, `.`, and `,`; numeric segments, UUIDs, and
+  `{placeholder}` segments are ignored, as are the host, port, and query.
+- Evidence detail `state_indicators` records each indicator with its source,
+  for example `edit(path), email(field)`, sorted by keyword and then source.
+  The `observed` text states whether the indicators came from field names, the
+  action path, or both.
+- Login, search, and logout classification and token recognition are unchanged.
+
 The GDPR `no_indicators` finding is deliberately conservative: it requires at
 least three distinct successfully fetched HTML pages and no privacy-policy,
 cookie-policy, consent-interface, ambiguous-text, or tracking-cookie signal.

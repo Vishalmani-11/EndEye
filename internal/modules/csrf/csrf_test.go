@@ -8,6 +8,7 @@ import (
 
 	"endeye/internal/core"
 	"endeye/internal/endpoint"
+	"endeye/internal/findings"
 	"endeye/internal/observation"
 )
 
@@ -52,6 +53,15 @@ func csrfInputWith(page endpoint.Endpoint, obs []observation.Response, scripts [
 		Scripts:      scripts,
 		Clock:        csrfClock{now: csrfTime},
 	}
+}
+
+func analyzeCSRFForm(t *testing.T, form endpoint.Form) []findings.Finding {
+	t.Helper()
+	found, err := New().Analyze(context.Background(), csrfInput([]endpoint.Form{form}))
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	return found
 }
 
 func TestAnalyzeStateChangingFormWithoutTokenUnauthenticated(t *testing.T) {
@@ -251,10 +261,10 @@ func TestAnalyzeIgnoresGetFormsAndNonStateChangingMethods(t *testing.T) {
 
 func TestAnalyzeStateChangingGetForm(t *testing.T) {
 	form := endpoint.Form{
-		Action: "https://example.com/account/delete",
+		Action: "https://example.com/account",
 		Method: endpoint.MethodGET,
 		Parameters: []endpoint.Parameter{
-			{Name: "id", Location: endpoint.LocationQuery, Type: endpoint.TypeInteger},
+			{Name: "delete", Location: endpoint.LocationQuery, Type: endpoint.TypeString},
 		},
 	}
 	found, err := New().Analyze(context.Background(), csrfInput([]endpoint.Form{form}))
@@ -267,6 +277,171 @@ func TestAnalyzeStateChangingGetForm(t *testing.T) {
 	finding := found[0]
 	if finding.Status != "suspected" || finding.Severity != "medium" || finding.Confidence != "low" {
 		t.Fatalf("finding = %+v", finding)
+	}
+}
+
+func TestAnalyzeGetFormStateIndicatorsUseFieldVerbsOnly(t *testing.T) {
+	tests := []struct {
+		name          string
+		action        string
+		fields        []string
+		wantCount     int
+		wantIndicator string
+	}{
+		{
+			name:      "search field on a post path",
+			action:    "https://example.com/post/1",
+			fields:    []string{"q"},
+			wantCount: 0,
+		},
+		{
+			name:      "edit path with a neutral field",
+			action:    "https://example.com/1/edit",
+			fields:    []string{"q"},
+			wantCount: 0,
+		},
+		{
+			name:          "delete field",
+			action:        "https://example.com/account",
+			fields:        []string{"delete"},
+			wantCount:     1,
+			wantIndicator: "delete(field)",
+		},
+		{
+			name:      "email field only",
+			action:    "https://example.com/account",
+			fields:    []string{"email"},
+			wantCount: 0,
+		},
+		{
+			name:          "post path never counts for GET",
+			action:        "https://example.com/post/1",
+			fields:        []string{"delete"},
+			wantCount:     1,
+			wantIndicator: "delete(field)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params := make([]endpoint.Parameter, 0, len(tt.fields))
+			for _, name := range tt.fields {
+				params = append(params, endpoint.Parameter{Name: name, Location: endpoint.LocationQuery, Type: endpoint.TypeString})
+			}
+			form := endpoint.Form{Action: tt.action, Method: endpoint.MethodGET, Parameters: params}
+			found := analyzeCSRFForm(t, form)
+			if len(found) != tt.wantCount {
+				t.Fatalf("findings = %+v", found)
+			}
+			if tt.wantCount == 0 {
+				return
+			}
+			finding := found[0]
+			if finding.Status != "suspected" || finding.Severity != "medium" || finding.Confidence != "low" {
+				t.Fatalf("finding = %+v", finding)
+			}
+			if got := finding.Evidence.Details["state_indicators"]; got != tt.wantIndicator {
+				t.Fatalf("state_indicators = %q, want %q", got, tt.wantIndicator)
+			}
+			if !strings.Contains(finding.Evidence.Summary, "field names") {
+				t.Fatalf("observed text does not name the field source: %q", finding.Evidence.Summary)
+			}
+		})
+	}
+}
+
+func TestAnalyzeStateChangingMethodIndicatorsUsePathSegments(t *testing.T) {
+	tests := []struct {
+		name          string
+		action        string
+		fields        []string
+		wantCount     int
+		wantIndicator string
+	}{
+		{
+			name:          "edit path",
+			action:        "https://example.com/1/edit",
+			fields:        []string{"title"},
+			wantCount:     1,
+			wantIndicator: "edit(path)",
+		},
+		{
+			name:          "path and field sources",
+			action:        "https://example.com/1/edit",
+			fields:        []string{"email", "title"},
+			wantCount:     1,
+			wantIndicator: "edit(path), email(field)",
+		},
+		{
+			name:      "host is not an indicator",
+			action:    "https://pay.example.com/contact",
+			fields:    []string{"name"},
+			wantCount: 0,
+		},
+		{
+			name:      "numeric segments are ignored",
+			action:    "https://example.com/orders/123/items/456",
+			wantCount: 0,
+		},
+		{
+			name:      "query string is not an indicator",
+			action:    "https://example.com/contact?action=delete&edit=1",
+			fields:    []string{"name"},
+			wantCount: 0,
+		},
+		{
+			name:      "placeholder segment is ignored",
+			action:    "https://example.com/users/{delete}",
+			fields:    []string{"name"},
+			wantCount: 0,
+		},
+		{
+			name:      "uuid segment is ignored",
+			action:    "https://example.com/items/550e8400-e29b-41d4-a716-446655440000/contact",
+			fields:    []string{"name"},
+			wantCount: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params := make([]endpoint.Parameter, 0, len(tt.fields))
+			for _, name := range tt.fields {
+				params = append(params, endpoint.Parameter{Name: name, Location: endpoint.LocationBody, Type: endpoint.TypeString})
+			}
+			form := endpoint.Form{Action: tt.action, Method: endpoint.MethodPOST, Parameters: params}
+			found := analyzeCSRFForm(t, form)
+			if len(found) != tt.wantCount {
+				t.Fatalf("findings = %+v", found)
+			}
+			if tt.wantCount == 0 {
+				state := assessStateChanging(form)
+				if state.changing || len(state.indicators) != 0 {
+					t.Fatalf("state assessment = %+v", state)
+				}
+				return
+			}
+			finding := found[0]
+			if got := finding.Evidence.Details["state_indicators"]; got != tt.wantIndicator {
+				t.Fatalf("state_indicators = %q, want %q", got, tt.wantIndicator)
+			}
+			if !strings.Contains(finding.Evidence.Summary, "action path") {
+				t.Fatalf("observed text does not name the path source: %q", finding.Evidence.Summary)
+			}
+		})
+	}
+}
+
+func TestAnalyzePostFormWithPathIndicatorAndTokenIsObservationOnly(t *testing.T) {
+	form := endpoint.Form{
+		Action: "https://example.com/1/edit",
+		Method: endpoint.MethodPOST,
+		Parameters: []endpoint.Parameter{
+			{Name: "title", Location: endpoint.LocationBody, Type: endpoint.TypeString},
+			{Name: "csrf_token", Location: endpoint.LocationBody, Type: endpoint.TypeString, Hidden: true},
+		},
+	}
+	found := analyzeCSRFForm(t, form)
+	if len(found) != 0 {
+		t.Fatalf("token presence produced findings: %+v", found)
 	}
 }
 

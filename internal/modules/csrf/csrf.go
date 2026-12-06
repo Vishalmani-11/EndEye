@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -112,7 +113,7 @@ func (a *Analyzer) analyzeForm(in core.ScanInput, page endpoint.Endpoint, form e
 		"form_method":           string(form.Method),
 		"form_enctype":          form.Enctype,
 		"form_kind":             string(kind),
-		"state_indicators":      strings.Join(state.indicators, ","),
+		"state_indicators":      strings.Join(state.indicators, ", "),
 		"page":                  pageURL,
 		"token_fields":          strings.Join(tokens, ","),
 		"token_recognition":     recognition,
@@ -142,7 +143,7 @@ func (a *Analyzer) analyzeForm(in core.ScanInput, page endpoint.Endpoint, form e
 			DetectionMethod: "passive form-structure and method classification",
 			SourceURL:       pageURL,
 			Location:        location,
-			Observed:        "A GET form contained state-changing action or field indicators but no recognized anti-CSRF token. GET state changes are inherently cross-site request forgable.",
+			Observed:        "A GET form contained state-changing indicators from " + indicatorSourceText(state) + " but no recognized anti-CSRF token. GET state changes are inherently cross-site request forgable.",
 			Extra:           details,
 		})
 		finding, err := scoredFinding(in, findings.CSRFGetStateChanging, action, form.Method, "", evidence, "Never use GET for state-changing operations; require POST plus a validated per-session anti-CSRF token.")
@@ -197,10 +198,10 @@ func (a *Analyzer) analyzeForm(in core.ScanInput, page endpoint.Endpoint, form e
 	}
 
 	indicator := findings.CSRFStateChangingNoTokenNoAuth
-	observed := "A state-changing form was discovered without a recognized anti-CSRF token, and no authenticated context was observed. The practical impact is reduced but unproven."
+	observed := "A state-changing form was discovered without a recognized anti-CSRF token; indicators came from " + indicatorSourceText(state) + ". No authenticated context was observed, so the practical impact is reduced but unproven."
 	if page.AuthContext != endpoint.AuthAnonymous {
 		indicator = findings.CSRFStateChangingNoTokenAuth
-		observed = "A state-changing form was discovered without a recognized anti-CSRF token in an authenticated context. Token absence in one passive observation is not proof of exploitability."
+		observed = "A state-changing form was discovered without a recognized anti-CSRF token in an authenticated context; indicators came from " + indicatorSourceText(state) + ". Token absence in one passive observation is not proof of exploitability."
 	}
 	evidence := findings.BuildEvidence(findings.EvidenceInput{
 		DetectionMethod: "passive form-structure, token-field, and cookie-attribute analysis",
@@ -300,6 +301,8 @@ func stateChangingMethod(method endpoint.Method) bool {
 type stateAssessment struct {
 	changing   bool
 	indicators []string
+	fromFields bool
+	fromPath   bool
 }
 
 var stateKeywords = []string{
@@ -312,18 +315,163 @@ var stateKeywords = []string{
 	"reply", "post", "publish", "archive", "restore", "purge", "destroy",
 }
 
+// getFormActionVerbs are the only field-name indicators that can make a GET
+// form state-changing. Nouns such as email or account never qualify on their
+// own, and a GET action path is never used as evidence.
+var getFormActionVerbs = []string{
+	"delete", "remove", "update", "modify", "edit", "save", "create", "add",
+	"transfer", "cancel", "refund", "reset", "approve", "reject", "revoke",
+	"grant", "assign", "purge", "destroy", "restore", "archive", "publish",
+	"subscribe", "unsubscribe", "activate", "deactivate", "enable", "disable",
+	"confirm", "invite", "checkout", "pay",
+}
+
+type stateIndicator struct {
+	keyword string
+	source  string
+}
+
 func assessStateChanging(form endpoint.Form) stateAssessment {
-	haystack := strings.ToLower(form.Action)
-	for _, param := range form.Parameters {
-		haystack += " " + strings.ToLower(param.Name)
-	}
-	var indicators []string
-	for _, keyword := range stateKeywords {
-		if containsWord(haystack, keyword) {
-			indicators = append(indicators, keyword)
+	var found []stateIndicator
+	if form.Method == endpoint.MethodGET {
+		found = fieldStateIndicators(form.Parameters, getFormActionVerbs)
+	} else {
+		found = fieldStateIndicators(form.Parameters, stateKeywords)
+		if stateChangingMethod(form.Method) {
+			found = append(found, pathStateIndicators(form.Action, stateKeywords)...)
 		}
 	}
-	return stateAssessment{changing: len(indicators) > 0, indicators: indicators}
+	found = uniqueStateIndicators(found)
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].keyword != found[j].keyword {
+			return found[i].keyword < found[j].keyword
+		}
+		return found[i].source < found[j].source
+	})
+	assessment := stateAssessment{changing: len(found) > 0}
+	for _, indicator := range found {
+		assessment.indicators = append(assessment.indicators, indicator.keyword+"("+indicator.source+")")
+		switch indicator.source {
+		case "field":
+			assessment.fromFields = true
+		case "path":
+			assessment.fromPath = true
+		}
+	}
+	return assessment
+}
+
+func fieldStateIndicators(params []endpoint.Parameter, keywords []string) []stateIndicator {
+	var out []stateIndicator
+	for _, param := range params {
+		name := strings.ToLower(strings.TrimSpace(param.Name))
+		if name == "" {
+			continue
+		}
+		for _, keyword := range keywords {
+			if containsWord(name, keyword) {
+				out = append(out, stateIndicator{keyword: keyword, source: "field"})
+			}
+		}
+	}
+	return out
+}
+
+// pathStateIndicators inspects only the action path. Host, port, and query are
+// never evidence. Numeric, UUID, and {placeholder} segments are ignored.
+func pathStateIndicators(action string, keywords []string) []stateIndicator {
+	parsed, err := url.Parse(strings.TrimSpace(action))
+	if err != nil {
+		return nil
+	}
+	var out []stateIndicator
+	for _, segment := range strings.Split(parsed.Path, "/") {
+		segment = strings.TrimSpace(segment)
+		if segment == "" || ignoredPathSegment(segment) {
+			continue
+		}
+		words := strings.FieldsFunc(segment, func(r rune) bool {
+			switch r {
+			case '/', '-', '_', '.', ',':
+				return true
+			default:
+				return false
+			}
+		})
+		for _, word := range words {
+			word = strings.ToLower(strings.TrimSpace(word))
+			if word == "" || isNumericSegment(word) {
+				continue
+			}
+			for _, keyword := range keywords {
+				if containsWord(word, keyword) {
+					out = append(out, stateIndicator{keyword: keyword, source: "path"})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func ignoredPathSegment(segment string) bool {
+	return strings.ContainsAny(segment, "{}") || isNumericSegment(segment) || isUUID(segment)
+}
+
+func isNumericSegment(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isUUID(value string) bool {
+	if len(value) != 36 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if value[i] != '-' {
+				return false
+			}
+			continue
+		}
+		c := value[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+func uniqueStateIndicators(in []stateIndicator) []stateIndicator {
+	seen := make(map[stateIndicator]struct{}, len(in))
+	out := make([]stateIndicator, 0, len(in))
+	for _, indicator := range in {
+		if _, exists := seen[indicator]; exists {
+			continue
+		}
+		seen[indicator] = struct{}{}
+		out = append(out, indicator)
+	}
+	return out
+}
+
+func indicatorSourceText(state stateAssessment) string {
+	switch {
+	case state.fromFields && state.fromPath:
+		return "field names and the action path"
+	case state.fromPath:
+		return "the action path"
+	case state.fromFields:
+		return "field names"
+	default:
+		return "no recognized source"
+	}
 }
 
 func containsWord(haystack, word string) bool {
