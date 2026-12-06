@@ -522,8 +522,8 @@ Validation happens before scope loading or any network I/O:
 - Depth 0-10, threads 1-50, timeout 100ms-5m, finite rate 0.1-1000,
   max pages 1-100000.
 - Log level is known.
-- Output extension is `.json` or `.html`; reports are written atomically with
-  private permissions and contain only redacted scan data.
+- Output extension is `.json`, `.html`, or `.txt`; reports are written
+  atomically with private permissions and contain only redacted scan data.
 - Exclude patterns are valid globs or `re:` regular expressions.
 - Proxy URLs are HTTP(S), have no credentials, query, fragment, or path.
 - IAC requires both auth profile paths.

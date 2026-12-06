@@ -97,7 +97,7 @@ func TestConfigValidate(t *testing.T) {
 		{name: "rate nan", mutate: func(c *Config) { c.Rate = math.NaN() }},
 		{name: "max pages zero", mutate: func(c *Config) { c.MaxPages = 0 }},
 		{name: "bad log level", mutate: func(c *Config) { c.LogLevel = "trace" }},
-		{name: "bad output extension", mutate: func(c *Config) { c.OutputPath = "report.txt" }},
+		{name: "bad output extension", mutate: func(c *Config) { c.OutputPath = "report.pdf" }},
 		{name: "proxy credentials", mutate: func(c *Config) { c.Proxy = "http://user:secret@proxy.example:8080" }},
 		{name: "proxy bad scheme", mutate: func(c *Config) { c.Proxy = "socks5://proxy.example:1080" }},
 		{name: "proxy bad port", mutate: func(c *Config) { c.Proxy = "http://proxy.example:99999" }},
@@ -118,6 +118,14 @@ func TestConfigValidate(t *testing.T) {
 				t.Fatal("invalid config accepted")
 			}
 		})
+	}
+
+	for _, path := range []string{"report.txt", "REPORT.TXT"} {
+		txt := valid
+		txt.OutputPath = path
+		if err := txt.Validate(); err != nil {
+			t.Fatalf("valid TXT output path %q rejected: %v", path, err)
+		}
 	}
 
 	active := valid

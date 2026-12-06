@@ -221,6 +221,21 @@ func writeReport(o scanOutcome, version string) error {
 		report.Rate = o.cfg.Rate
 		report.MaxPages = o.cfg.MaxPages
 		return report.WriteToFile(o.cfg.OutputPath)
+	case ".txt":
+		report := reporting.NewTXTReport().
+			SetVersion(version).
+			SetTarget(redact.URLOrigin(o.cfg.Target)).
+			SetTimestamp(timestamp).
+			SetMode(string(o.cfg.Mode)).
+			SetCrawlStats(crawlStats).
+			SetEndpointStats(endpointStats).
+			SetAuthSummary(authSummary).
+			SetFindingStats(findingStats).
+			SetFindings(redactFindingURLs(o.findings)).
+			SetLimitations(limitations).
+			SetEndpointInventory(inventory).
+			SetScopeSummary(scopeKind(o.cfg))
+		return report.WriteToFile(o.cfg.OutputPath)
 	default:
 		return fmt.Errorf("unsupported report format")
 	}

@@ -179,7 +179,7 @@ tokenization at 200,000 tokens. No JavaScript engine or AST dependency is used.
 | --- | --- |
 | `-u, --url` | Target HTTP(S) URL |
 | `-vul, --vulnerability` | Comma-separated `xss,csrf,iac,gdpr,pii,redirect,all`; `-V` is the short alias |
-| `-O, --output` | Report path; must end in `.json` or `.html` |
+| `-O, --output` | Report path; must end in `.json`, `.html`, or `.txt` |
 | `-d, --depth` | Crawl depth, 0-10 (default 2) |
 | `-t, --threads` | Crawl workers, 1-50 (default 10) |
 | `--timeout` | Per-request timeout, 100ms-5m (default 10s) |
@@ -212,7 +212,7 @@ uses the full or compact colored form only when stderr is a TTY; `--no-color`,
 Finding status, severity, and confidence labels use the same color policy
 against stdout: they are ANSI-colored only when stdout is a TTY and color is
 enabled. Redirected or piped results, `--no-color`, and `NO_COLOR` stay plain.
-JSON and HTML reports never contain terminal color sequences.
+JSON, HTML, and TXT reports never contain terminal color sequences.
 
 Reports from a real scan also include the endpoint inventory: the same counters
 as the terminal section, full endpoint and source values (query values removed),
@@ -221,8 +221,9 @@ labeled as leads, not findings. In JSON the optional top-level
 `endpoint_inventory` key carries `"format": 1`; `schema_version` remains `1.0`.
 The HTML report shows an `Endpoint inventory` section before the findings. A
 report without an inventory is byte-identical to the previous format. See
-[`docs/SCHEMA_CHANGES.md`](docs/SCHEMA_CHANGES.md). The TXT renderer supports
-the same section, but the CLI still accepts only `.json` and `.html` via `-O`.
+[`docs/SCHEMA_CHANGES.md`](docs/SCHEMA_CHANGES.md). The TXT report carries the
+same inventory section; `-O` selects JSON, HTML, or TXT from the file
+extension.
 
 Default modules are `xss,csrf,gdpr,pii,redirect`. `iac` is excluded from the
 default set because it requires two auth profiles. Selecting `all` includes

@@ -308,11 +308,22 @@ func TestMissingAuthFile(t *testing.T) {
 }
 
 func TestOutputExtension(t *testing.T) {
-	got := runCLI(t, []string{"-u", "https://example.com", "-O", "report.txt"}, nil)
-	if got.code != cli.ExitUsage {
-		t.Fatalf("exit = %d, stderr = %q", got.code, got.stderr)
+	dir := t.TempDir()
+	for _, name := range []string{"report.txt", "REPORT.TXT"} {
+		path := filepath.Join(dir, name)
+		got := runCLI(t, []string{"-u", "https://example.com", "-O", path}, nil)
+		if got.code != cli.ExitClean {
+			t.Fatalf("TXT output %q: exit = %d, stderr = %q", name, got.code, got.stderr)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("synthetic crawl wrote %s", name)
+		}
 	}
-	path := filepath.Join(t.TempDir(), "report.json")
+	got := runCLI(t, []string{"-u", "https://example.com", "-O", filepath.Join(dir, "report.pdf")}, nil)
+	if got.code != cli.ExitUsage {
+		t.Fatalf("PDF output: exit = %d, stderr = %q", got.code, got.stderr)
+	}
+	path := filepath.Join(dir, "report.json")
 	got = runCLI(t, []string{"-u", "https://example.com", "-O", path}, nil)
 	if got.code != cli.ExitClean {
 		t.Fatalf("exit = %d, stderr = %q", got.code, got.stderr)

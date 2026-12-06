@@ -288,7 +288,46 @@ func TestEndpointInventoryReportsEndToEnd(t *testing.T) {
 		t.Fatal("HTML inventory section is not before the findings section")
 	}
 
-	for name, path := range map[string]string{"json": jsonPath, "html": htmlPath} {
+	txtDir := t.TempDir()
+	txtPath := filepath.Join(txtDir, "results.txt")
+	txtRun := runCLIRealCrawl(t, argsFor("-O", txtPath))
+	if txtRun.code != terminalRun.code {
+		t.Fatalf("TXT exit = %d, terminal exit = %d, stdout = %q stderr = %q", txtRun.code, terminalRun.code, txtRun.stdout, txtRun.stderr)
+	}
+	if got := takeLog(); !reflect.DeepEqual(got, terminalLog) {
+		t.Fatalf("TXT report changed the request log:\nterminal=%v\ntxt=%v", terminalLog, got)
+	}
+	txtData, err := os.ReadFile(txtPath)
+	if err != nil {
+		t.Fatalf("ReadFile TXT: %v", err)
+	}
+	txtText := string(txtData)
+	for _, forbidden := range []string{"SECRET", "/lib/x", "token=", "cookie=", "hello", "\x1b"} {
+		if strings.Contains(txtText, forbidden) {
+			t.Fatalf("TXT report leaked %q", forbidden)
+		}
+	}
+	for _, want := range []string{
+		"ENDPOINT INVENTORY",
+		fmt.Sprintf("Endpoints: %d |", terminalCounters["Endpoints"]),
+		fmt.Sprintf("Total rows: %d", len(terminalOrder)),
+		"External hosts: cdn.example.net",
+		"investigation leads (not findings):",
+		"parameters: lang, q",
+		"provenance=default kind=api-call inferred=yes",
+		"INDIVIDUAL FINDINGS",
+	} {
+		if !strings.Contains(txtText, want) {
+			t.Fatalf("TXT report missing %q", want)
+		}
+	}
+	txtInventoryIndex := strings.Index(txtText, "ENDPOINT INVENTORY")
+	txtFindingsIndex := strings.Index(txtText, "INDIVIDUAL FINDINGS")
+	if txtInventoryIndex < 0 || txtFindingsIndex < 0 || txtInventoryIndex > txtFindingsIndex {
+		t.Fatal("TXT inventory section is not before the individual findings")
+	}
+
+	for name, path := range map[string]string{"json": jsonPath, "html": htmlPath, "txt": txtPath} {
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatalf("Stat %s: %v", name, err)

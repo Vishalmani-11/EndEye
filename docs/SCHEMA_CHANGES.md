@@ -90,5 +90,5 @@ escaping helper; the section emits no scripts, links, or external resources.
 ### TXT
 
 The TXT report adds the same `ENDPOINT INVENTORY` section before the individual
-findings. The CLI still rejects `-O report.txt`; the renderer is available to
-callers that write TXT through the reporting package.
+findings. The CLI writes it when `-O` ends in `.txt` (case-insensitive), using
+the same atomic 0600 writer as the JSON and HTML reports.

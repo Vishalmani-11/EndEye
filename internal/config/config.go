@@ -159,8 +159,10 @@ func (c Config) Validate() error {
 	}
 	if c.OutputPath != "" {
 		ext := strings.ToLower(filepath.Ext(c.OutputPath))
-		if ext != ".json" && ext != ".html" {
-			return errors.New("output file extension must be .json or .html")
+		switch ext {
+		case ".json", ".html", ".txt":
+		default:
+			return errors.New("output file extension must be .json, .html, or .txt")
 		}
 	}
 	if c.Proxy != "" {
