@@ -67,7 +67,7 @@ func writeSummary(w io.Writer, o scanOutcome) error {
 	}
 
 	b.WriteString("\n")
-	writeEndpointSection(&b, analysis.BuildEndpointView(o.snapshot, o.findings, o.result))
+	writeEndpointSectionAtWidth(&b, analysis.BuildEndpointView(o.snapshot, o.findings, o.result), redact.URLOrigin(o.cfg.Target), o.width)
 
 	if len(o.findings) == 0 {
 		b.WriteString("No findings match the filter criteria.\n")

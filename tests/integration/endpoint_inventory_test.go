@@ -132,17 +132,17 @@ func TestEndpointIntelligenceSection(t *testing.T) {
 		{needle: "/api/search", wants: []string{"GET (default)", "lang,q"}},
 		{needle: "/api/users/{id}", wants: []string{"GET (default)"}},
 		{needle: "#/login", wants: []string{"route"}},
-		{needle: server.URL + "/api/abs", wants: []string{"GET (default)"}},
+		{needle: "/api/abs", wants: []string{"GET (default)"}},
 		{needle: "/observed", wants: []string{"GET", "+1 more"}},
 	}
 	for _, check := range checks {
-		line := lineContaining(section, check.needle)
-		if line == "" {
+		row := endpointRowContaining(section, check.needle)
+		if row == "" {
 			t.Fatalf("section missing endpoint %q:\n%s", check.needle, section)
 		}
 		for _, want := range check.wants {
-			if !strings.Contains(line, want) {
-				t.Fatalf("endpoint line %q missing %q:\n%s", line, want, section)
+			if !strings.Contains(row, want) {
+				t.Fatalf("endpoint row %q missing %q:\n%s", row, want, section)
 			}
 		}
 	}
@@ -224,11 +224,16 @@ func endpointIntelligenceSection(stdout string) string {
 	return rest
 }
 
-func lineContaining(text, needle string) string {
-	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, needle) {
-			return line
+func endpointRowContaining(text, needle string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if !strings.Contains(line, needle) {
+			continue
 		}
+		if i+1 < len(lines) && strings.HasPrefix(lines[i+1], "  ") {
+			return line + "\n" + lines[i+1]
+		}
+		return line
 	}
 	return ""
 }

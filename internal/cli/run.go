@@ -78,6 +78,7 @@ type scanOutcome struct {
 	realCrawl bool
 	modules   []string
 	colors    terminal.ColorMap
+	width     int
 }
 
 // Run is the package-level entry point used by cmd/endeye.
@@ -168,6 +169,7 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 		cfg:     cfg,
 		modules: config.StringList(cfg.Vulnerabilities),
 		colors:  terminal.NewColorMapForMode(r.findingColorMode(cfg)),
+		width:   bannerWidth(bannerEnv(r.LookupEnv)("COLUMNS")),
 	}
 	if r.Crawl != nil {
 		crawlResult, crawlErr := r.Crawl(ctx, cfg, manager)
