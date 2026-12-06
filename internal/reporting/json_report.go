@@ -30,6 +30,10 @@ type JSONReport struct {
 	FindingStats  *FindingStats            `json:"finding_stats"`
 	Findings      []map[string]interface{} `json:"findings"`
 	Limitations   string                   `json:"limitations"`
+
+	// EndpointInventory is additive and omitted for scans that do not supply
+	// one, so the old report bytes and schema_version stay unchanged.
+	EndpointInventory *EndpointInventory `json:"endpoint_inventory,omitempty"`
 }
 
 // NewJSONReport creates a new JSON report generator.
@@ -130,6 +134,18 @@ func (r *JSONReport) SetLimitations(limitations string) *JSONReport {
 	return r
 }
 
+// SetEndpointInventory adds the optional endpoint inventory. A nil inventory
+// leaves the existing JSON report byte-identical.
+func (r *JSONReport) SetEndpointInventory(inv *EndpointInventory) *JSONReport {
+	if inv == nil {
+		r.EndpointInventory = nil
+		return r
+	}
+	capped := capEndpointInventory(*inv, maxReportEndpointRows)
+	r.EndpointInventory = &capped
+	return r
+}
+
 // evidenceToMap converts an Evidence struct to a map for JSON serialization.
 func evidenceToMap(e findings.Evidence) map[string]interface{} {
 	m := make(map[string]interface{})
@@ -161,6 +177,7 @@ func (r *JSONReport) Write(w io.Writer) error {
 	safe.EndpointStats = sanitizeCountMap(r.EndpointStats)
 	safe.FindingStats = sanitizeFindingStats(r.FindingStats)
 	safe.Findings = sanitizeJSONFindings(r.Findings)
+	safe.EndpointInventory = sanitizeEndpointInventory(r.EndpointInventory)
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(&safe)

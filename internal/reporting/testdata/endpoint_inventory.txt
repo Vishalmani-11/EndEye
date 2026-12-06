@@ -1,0 +1,72 @@
+ENDPOINT INVENTORY
+------------------
+Endpoints: 7 | Pages: 1 | Forms: 0 | JS-derived: 5
+Client routes: 1 | WebSockets: 0 | Partial routes: 1
+Query parameter names: 2 | Leads: 4 | External references: 1
+Vendor files skipped: 1 | Static assets not listed: 0 | Unattached findings: 0
+External hosts: cdn.example.net
+Truncated: no | Total rows: 7
+
+[1] GET (default) https://example.test/api/search
+    provenance=default kind=api-call inferred=yes
+    sources:
+      js:fetch https://example.test/app.js:6
+    parameters: lang, q
+    investigation leads (not findings):
+      xss-candidate [param] lang: input vector lang may reach an HTML sink; cross-site scripting is unverified
+      input-handling-candidate [param] q: input vector q needs input-validation review; input handling is unverified
+    findings: (none)
+
+[2] ? https://example.test/api/items
+    provenance=unknown kind=api-call inferred=yes
+    sources:
+      js:fetch https://example.test/app.js:3
+    parameters: (none)
+    investigation leads (not findings): (none)
+    findings: (none)
+
+[3] POST https://example.test/api/orders
+    provenance=observed kind=api-call inferred=yes
+    sources:
+      js:axios https://example.test/app.js:4
+    parameters: (none)
+    investigation leads (not findings):
+      csrf-candidate [class] POST: state-changing method POST was observed; anti-CSRF protection is unverified
+    findings: (none)
+
+[4] GET (default) /api/users/{id}
+    provenance=default kind=api-call inferred=yes
+    sources:
+      js:fetch https://example.test/app.js:5
+    parameters: (none)
+    investigation leads (not findings):
+      access-control-candidate [path] {id}: identifier {id} may select an object; access control is unverified
+    findings: (none)
+
+[5] route #/login
+    provenance=unknown kind=client-route inferred=yes
+    sources:
+      js:client-route https://example.test/app.js:8
+    parameters: (none)
+    investigation leads (not findings): (none)
+    findings: (none)
+
+[6] GET (default) https://example.test/api/abs
+    provenance=default kind=api-call inferred=yes
+    sources:
+      js:fetch https://example.test/app.js:9
+    parameters: (none)
+    investigation leads (not findings): (none)
+    findings: (none)
+
+[7] GET https://example.test/observed
+    provenance=observed kind= inferred=no
+    sources: (none)
+    parameters: (none)
+    investigation leads (not findings): (none)
+    findings:
+      fnd_xss_observed (xss)
+
+Legend: GET (default) = method inferred from a JavaScript call; ? = method unknown; route = client-side route; WS = WebSocket.
+Inventory rows are observations and investigation leads; they are not findings.
+

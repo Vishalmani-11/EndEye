@@ -25,6 +25,8 @@ type TXTReport struct {
 	findingStats  *FindingStats
 	findings      []findings.Finding
 	limitations   string
+	// EndpointInventory is additive; when nil the TXT report is unchanged.
+	endpointInventory *EndpointInventory
 	// Internal: scope summary set via SetScopeSummary
 	scopeSummarySet bool
 	scopeSummary    string
@@ -114,6 +116,18 @@ func (r *TXTReport) SetLimitations(limitations string) *TXTReport {
 	return r
 }
 
+// SetEndpointInventory adds the optional endpoint inventory. A nil inventory
+// leaves the existing TXT report unchanged.
+func (r *TXTReport) SetEndpointInventory(inv *EndpointInventory) *TXTReport {
+	if inv == nil {
+		r.endpointInventory = nil
+		return r
+	}
+	capped := capEndpointInventory(*inv, maxReportEndpointRows)
+	r.endpointInventory = &capped
+	return r
+}
+
 // SetScopeSummary sets the scope summary (called by CLI).
 func (r *TXTReport) SetScopeSummary(summary string) *TXTReport {
 	r.scopeSummary = summary
@@ -188,6 +202,8 @@ func (r *TXTReport) Write(w io.Writer) error {
 		}
 	}
 	buf.WriteString("\n")
+
+	writeEndpointInventoryTXT(&buf, r.endpointInventory)
 
 	// Individual findings
 	buf.WriteString("INDIVIDUAL FINDINGS\n")

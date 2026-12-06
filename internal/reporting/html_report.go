@@ -34,6 +34,8 @@ type HTMLReport struct {
 	FindingStats  *FindingStats
 	Findings      []findings.Finding
 	Limitations   string
+	// EndpointInventory is additive; when nil the HTML report is unchanged.
+	EndpointInventory *EndpointInventory
 }
 
 // NewHTMLReport creates a new HTML report generator.
@@ -110,6 +112,18 @@ func (r *HTMLReport) SetFindings(items []findings.Finding) *HTMLReport {
 // SetLimitations sets the scan limitations note.
 func (r *HTMLReport) SetLimitations(limitations string) *HTMLReport {
 	r.Limitations = limitations
+	return r
+}
+
+// SetEndpointInventory adds the optional endpoint inventory. A nil inventory
+// leaves the existing HTML report unchanged.
+func (r *HTMLReport) SetEndpointInventory(inv *EndpointInventory) *HTMLReport {
+	if inv == nil {
+		r.EndpointInventory = nil
+		return r
+	}
+	capped := capEndpointInventory(*inv, maxReportEndpointRows)
+	r.EndpointInventory = &capped
 	return r
 }
 
@@ -215,6 +229,8 @@ func (r *HTMLReport) Write(w io.Writer) error {
 		buf.WriteString("<p>" + safeHTML(r.AuthSummary) + "</p>\n")
 		buf.WriteString("</div>\n")
 	}
+
+	writeEndpointInventoryHTML(&buf, r.EndpointInventory)
 
 	buf.WriteString("<div class=\"section\">\n")
 	buf.WriteString("<h2>Finding Summary</h2>\n")

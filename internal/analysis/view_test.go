@@ -538,6 +538,102 @@ func TestBuildEndpointViewIsDeterministic(t *testing.T) {
 	}
 }
 
+func TestBuildEndpointViewAdditiveReportFields(t *testing.T) {
+	snapshot, found, result := viewFixture(t)
+	view := BuildEndpointView(snapshot, found, result)
+
+	byEndpoint := make(map[string]EndpointRow, len(view.Rows))
+	for _, row := range view.Rows {
+		byEndpoint[row.Endpoint] = row
+	}
+
+	observed := byEndpoint["https://example.com/observed"]
+	if observed.MethodProvenance != "observed" || observed.Kind != "page" || observed.Inferred {
+		t.Fatalf("observed row report fields = %+v", observed)
+	}
+	if len(observed.SourceRefs) != 2 {
+		t.Fatalf("observed SourceRefs = %+v, want two full sources", observed.SourceRefs)
+	}
+	if got := observed.SourceRefs[0]; got.Type != "js:axios" || got.File != "https://example.com/app.js" || got.Line != 2 {
+		t.Fatalf("first full source = %+v", got)
+	}
+
+	pattern := byEndpoint["/api/users/{id}"]
+	if pattern.MethodProvenance != "default" || pattern.Kind != "api-call" || !pattern.Inferred {
+		t.Fatalf("pattern row report fields = %+v", pattern)
+	}
+	if len(pattern.SourceRefs) != 1 || pattern.SourceRefs[0].File != "https://example.com/app.js" || pattern.SourceRefs[0].Line != 3 {
+		t.Fatalf("pattern full source = %+v", pattern.SourceRefs)
+	}
+
+	unknown := byEndpoint["https://example.com/api/dynamic"]
+	if unknown.MethodProvenance != "unknown" || unknown.Method != "?" {
+		t.Fatalf("unknown row = %+v", unknown)
+	}
+
+	route := byEndpoint["#/login"]
+	if route.MethodProvenance != "unknown" || route.Kind != "client-route" || !route.Inferred {
+		t.Fatalf("route row report fields = %+v", route)
+	}
+	if len(route.FindingRefs) != 0 || len(route.Findings) != 0 {
+		t.Fatalf("route row received findings: %+v", route)
+	}
+
+	page := byEndpoint["https://example.com/page?q&token"]
+	if len(page.FindingRefs) != 3 {
+		t.Fatalf("page FindingRefs = %+v, want three references", page.FindingRefs)
+	}
+	wantIDs := make(map[string]string, len(found))
+	for _, finding := range found {
+		wantIDs[finding.ID] = finding.Module
+	}
+	for _, ref := range page.FindingRefs {
+		if ref.ID == "" {
+			t.Fatalf("empty finding ID in %+v", page.FindingRefs)
+		}
+		if wantIDs[ref.ID] != ref.Module {
+			t.Fatalf("finding ref %+v does not match a finding", ref)
+		}
+	}
+	if len(view.Rows) > 0 {
+		before := view.Rows[0]
+		again := BuildEndpointView(snapshot, found, result)
+		if !reflect.DeepEqual(before, again.Rows[0]) {
+			t.Fatal("additive row fields are not deterministic")
+		}
+	}
+}
+
+func TestBuildEndpointViewSourceRefsStripQueryValues(t *testing.T) {
+	e := endpoint.Endpoint{
+		URL:              "https://example.com/",
+		Source:           endpoint.SourceJS,
+		AuthContext:      endpoint.AuthAnonymous,
+		DiscoveredAt:     viewTime,
+		Kind:             endpoint.EndpointKindAPICall,
+		MethodProvenance: endpoint.MethodProvenanceDefault,
+		Method:           endpoint.MethodGET,
+		Pattern:          "/api/secret",
+		Inferred:         true,
+		Sources: []endpoint.EndpointSource{{
+			Type: "js:fetch",
+			File: "https://example.com/app.js?token=SECRET#frag",
+			Line: 4,
+		}},
+	}
+	view := BuildEndpointView(endpoint.NewSnapshot([]endpoint.Endpoint{e}), nil, Result{})
+	if len(view.Rows) != 1 || len(view.Rows[0].SourceRefs) != 1 {
+		t.Fatalf("rows = %+v", view.Rows)
+	}
+	got := view.Rows[0].SourceRefs[0].File
+	if got != "https://example.com/app.js" {
+		t.Fatalf("report source file = %q, want path without query or fragment", got)
+	}
+	if strings.Contains(got, "SECRET") || strings.Contains(got, "token") || strings.Contains(got, "frag") {
+		t.Fatalf("report source file leaked query data: %q", got)
+	}
+}
+
 func TestBuildEndpointViewInlineSource(t *testing.T) {
 	e := endpoint.Endpoint{
 		URL:              "https://example.com/",

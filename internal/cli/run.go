@@ -79,6 +79,9 @@ type scanOutcome struct {
 	modules   []string
 	colors    terminal.ColorMap
 	width     int
+	// view is built once after analysis and shared by the terminal and every
+	// report, so inventory counters can never disagree between sinks.
+	view analysis.EndpointView
 }
 
 // Run is the package-level entry point used by cmd/endeye.
@@ -201,6 +204,7 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 		outcome.findings = append(outcome.findings, found...)
 	}
 	outcome.findings = analysis.Deduplicate(append(outcome.findings, outcome.result.Findings...))
+	outcome.view = analysis.BuildEndpointView(outcome.snapshot, outcome.findings, outcome.result)
 
 	if err := writeSummary(r.Stdout, outcome); err != nil {
 		return r.runtimeFailure(ctx, errors.New("could not write scan output"))

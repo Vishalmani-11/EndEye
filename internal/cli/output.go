@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"endeye/internal/analysis"
 	"endeye/internal/auth"
 	"endeye/internal/config"
 	"endeye/internal/core"
@@ -67,7 +66,7 @@ func writeSummary(w io.Writer, o scanOutcome) error {
 	}
 
 	b.WriteString("\n")
-	writeEndpointSectionAtWidth(&b, analysis.BuildEndpointView(o.snapshot, o.findings, o.result), redact.URLOrigin(o.cfg.Target), o.width)
+	writeEndpointSectionAtWidth(&b, o.view, redact.URLOrigin(o.cfg.Target), o.width)
 
 	if len(o.findings) == 0 {
 		b.WriteString("No findings match the filter criteria.\n")
@@ -177,6 +176,7 @@ func writeReport(o scanOutcome, version string) error {
 	authSummary := reportAuthSummary(o.idor)
 	limitations := scanLimitations(o)
 	timestamp := time.Now().UTC()
+	inventory := buildEndpointInventory(o.view, o.result.ExternalHosts)
 
 	switch strings.ToLower(filepath.Ext(o.cfg.OutputPath)) {
 	case ".json":
@@ -190,7 +190,8 @@ func writeReport(o scanOutcome, version string) error {
 			SetAuthSummary(authSummary).
 			SetFindingStats(findingStats).
 			SetFindings(redactFindingURLs(o.findings)).
-			SetLimitations(limitations)
+			SetLimitations(limitations).
+			SetEndpointInventory(inventory)
 		report.Scope = scopeKind(o.cfg)
 		report.Modules = append([]string(nil), o.modules...)
 		report.Depth = o.cfg.Depth
@@ -210,7 +211,8 @@ func writeReport(o scanOutcome, version string) error {
 			SetAuthSummary(authSummary).
 			SetFindingStats(findingStats).
 			SetFindings(redactFindingURLs(o.findings)).
-			SetLimitations(limitations)
+			SetLimitations(limitations).
+			SetEndpointInventory(inventory)
 		report.Scope = scopeKind(o.cfg)
 		report.Modules = append([]string(nil), o.modules...)
 		report.Depth = o.cfg.Depth

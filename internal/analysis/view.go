@@ -38,9 +38,22 @@ type EndpointSummary struct {
 	UnattachedFindings    int
 }
 
+// EndpointFindingRef is one finding correlated to a row. It is a reference,
+// not a copy: ID is the deterministic finding identifier and Module is the
+// producing module. Reports use the ID to join a row to the full finding.
+type EndpointFindingRef struct {
+	ID     string
+	Module string
+}
+
 // EndpointRow is one displayed endpoint. Method and Endpoint are display forms
 // only; they never contain query values. ParamNames and Leads carry names, not
 // values. Findings is a module-to-count correlation, not a copy of a finding.
+//
+// MethodProvenance, Kind, Inferred, SourceRefs and FindingRefs are additive
+// report fields. They expose full values without changing any display string:
+// the terminal continues to consume Method, Endpoint, Sources, ParamNames,
+// Leads and Findings exactly as before.
 type EndpointRow struct {
 	Method     string
 	Endpoint   string
@@ -48,6 +61,12 @@ type EndpointRow struct {
 	ParamNames []string
 	Leads      []endpoint.Lead
 	Findings   map[string]int
+
+	MethodProvenance string
+	Kind             string
+	Inferred         bool
+	SourceRefs       []endpoint.EndpointSource
+	FindingRefs      []EndpointFindingRef
 }
 
 type viewRow struct {
@@ -80,11 +99,15 @@ func BuildEndpointView(snapshot endpoint.Snapshot, found []findings.Finding, r R
 		built = append(built, viewRow{
 			endpoint: e,
 			row: EndpointRow{
-				Method:     endpointMethodDisplay(e),
-				Endpoint:   endpointDisplay(e),
-				Sources:    endpointSourcesDisplay(e.Sources),
-				ParamNames: endpointParamNames(e),
-				Leads:      endpoint.LeadsFor(e),
+				Method:           endpointMethodDisplay(e),
+				Endpoint:         endpointDisplay(e),
+				Sources:          endpointSourcesDisplay(e.Sources),
+				ParamNames:       endpointParamNames(e),
+				Leads:            endpoint.LeadsFor(e),
+				MethodProvenance: endpointMethodProvenance(e),
+				Kind:             endpointReportKind(e),
+				Inferred:         e.Inferred,
+				SourceRefs:       endpointReportSources(e.Sources),
 			},
 		})
 	}
@@ -231,6 +254,31 @@ func endpointMethodDisplay(e endpoint.Endpoint) string {
 	return string(e.Method)
 }
 
+// endpointMethodProvenance returns the report provenance. Observed endpoints
+// do not carry a provenance field, so their method is observed by definition.
+func endpointMethodProvenance(e endpoint.Endpoint) string {
+	if e.MethodProvenance != "" {
+		return string(e.MethodProvenance)
+	}
+	return string(endpoint.MethodProvenanceObserved)
+}
+
+// endpointReportKind returns the report classification. The crawler leaves the
+// Kind of observed pages and form actions empty, so derive the same classes the
+// page/form counters use; inferred endpoints always carry their Kind.
+func endpointReportKind(e endpoint.Endpoint) string {
+	if e.Kind != "" {
+		return string(e.Kind)
+	}
+	if hasEndpointClass(e, endpoint.ClassForm) {
+		return string(endpoint.EndpointKindFormAction)
+	}
+	if isObservedPage(e) {
+		return string(endpoint.EndpointKindPage)
+	}
+	return ""
+}
+
 func endpointDisplay(e endpoint.Endpoint) string {
 	// A placeholder pattern and a hash route cannot be normalized to a concrete
 	// URL, so their raw pattern is the only honest display form. Concrete
@@ -280,13 +328,36 @@ func endpointSourcesDisplay(sources []endpoint.EndpointSource) []string {
 	if len(sources) == 0 {
 		return nil
 	}
-	sorted := append([]endpoint.EndpointSource(nil), sources...)
-	sort.SliceStable(sorted, func(i, j int) bool { return endpointSourceLess(sorted[i], sorted[j]) })
+	sorted := endpointSourcesSorted(sources)
 	first := endpointSourceDisplay(sorted[0])
 	if len(sorted) == 1 {
 		return []string{first}
 	}
 	return []string{first, fmt.Sprintf("+%d more", len(sorted)-1)}
+}
+
+// endpointReportSources returns full source references for reports. File keeps
+// its origin and path but loses query and fragment values, so a script URL
+// cache-buster or token can never reach a report.
+func endpointReportSources(sources []endpoint.EndpointSource) []endpoint.EndpointSource {
+	sorted := endpointSourcesSorted(sources)
+	for i := range sorted {
+		if sorted[i].File != "" {
+			sorted[i].File = redact.URLPath(sorted[i].File)
+		}
+	}
+	return sorted
+}
+
+// endpointSourcesSorted returns a deterministic copy of every source. The
+// terminal compacts this list; reports consume it in full.
+func endpointSourcesSorted(sources []endpoint.EndpointSource) []endpoint.EndpointSource {
+	if len(sources) == 0 {
+		return nil
+	}
+	sorted := append([]endpoint.EndpointSource(nil), sources...)
+	sort.SliceStable(sorted, func(i, j int) bool { return endpointSourceLess(sorted[i], sorted[j]) })
+	return sorted
 }
 
 func endpointSourceLess(a, b endpoint.EndpointSource) bool {
@@ -368,6 +439,10 @@ func attachFindings(endpoints []endpoint.Endpoint, rows []EndpointRow, found []f
 				rows[index].Findings = make(map[string]int)
 			}
 			rows[index].Findings[finding.Module]++
+			rows[index].FindingRefs = append(rows[index].FindingRefs, EndpointFindingRef{
+				ID:     finding.ID,
+				Module: finding.Module,
+			})
 		}
 	}
 	return unattached
