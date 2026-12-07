@@ -60,7 +60,7 @@ SSN 123-45-6789, card 4111 1111 1111 1111, IBAN GB82WEST12345698765432.</html>`)
 	if got := byCategory[CategoryEmail]; got.Count != 1 || got.Sample != "a***@e***.com" {
 		t.Fatalf("email = %+v", got)
 	}
-	if got := byCategory[CategoryPhone]; got.Count != 1 || got.Sample != "***-***-99" {
+	if got := byCategory[CategoryPhone]; got.Count != 1 || got.Sample != "+1 (***) ***-**99" {
 		t.Fatalf("phone = %+v", got)
 	}
 	if got := byCategory[CategoryGovernmentID]; got.Count != 1 || got.Sample != "***-**-89" {
@@ -153,14 +153,57 @@ func TestDetectIdentifierAndTimestampSuppression(t *testing.T) {
 	}
 }
 
-func TestDetectPhoneWithoutContextIsSuppressed(t *testing.T) {
-	body := []byte(`<html>+1 (415) 555-0199</html>`)
-	if matches := Detect(body); len(matches) != 0 {
-		t.Fatalf("context-free phone produced findings: %+v", matches)
+func TestDetectPhoneFormattingAndLabels(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		wantPhone  bool
+		wantValue  string
+		wantSample string
+	}{
+		{"international plus", `<html>+1 (415) 555-0199</html>`, true, "+1 (415) 555-0199", "+1 (***) ***-**99"},
+		{"parenthesized area", `<html>(415) 555-0199</html>`, true, "(415) 555-0199", "(***) ***-**99"},
+		{"dot grouped", `<html>415.555.0199</html>`, true, "415.555.0199", "***.***.**99"},
+		{"compact international", `<html>+919150870543</html>`, true, "+919150870543", "+919*******43"},
+		{"labeled bare", `<html>Phone: 9150870543</html>`, true, "9150870543", "********43"},
+		{"bare unlabeled", `<html>9150870543</html>`, false, "", ""},
+		{"year plus grouped", `<html>2026 91508 70543</html>`, false, "", ""},
+		{"labeled year plus grouped", `<html>Phone: 2026 91508 70543</html>`, false, "", ""},
+		{"label does not leak to next line", "<html>Phone: 2026 91508 70543\nUnlabeled 9150870543</html>", false, "", ""},
+		{"label does not leak past digits", `<html>Phone: 2026 91508 70543 Unlabeled 9150870543</html>`, false, "", ""},
+		{"amex-shaped unlabeled", `<html>3782 822463 10005</html>`, false, "", ""},
 	}
-	all := AnalyzeBody(body, "")
-	if len(all) != 1 || !all[0].Suppressed || all[0].Reason != "no_context" {
-		t.Fatalf("context-free phone = %+v", all)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var phones []Match
+			for _, match := range AnalyzeBody([]byte(test.body), "") {
+				if match.Category == CategoryPhone {
+					phones = append(phones, match)
+				}
+			}
+			if !test.wantPhone {
+				if len(phones) != 0 {
+					t.Fatalf("phone candidates = %+v, want none", phones)
+				}
+				return
+			}
+			if len(phones) != 1 || phones[0].Suppressed {
+				t.Fatalf("phone candidates = %+v, want one reportable phone", phones)
+			}
+			unmasked := UnmaskedMatches([]byte(test.body), "")
+			if len(unmasked) != 1 {
+				t.Fatalf("unmasked = %+v, want one phone", unmasked)
+			}
+			if unmasked[0].Value != test.wantValue {
+				t.Fatalf("phone value = %q, want %q", unmasked[0].Value, test.wantValue)
+			}
+			if unmasked[0].Match.Sample != test.wantSample {
+				t.Fatalf("phone sample = %q, want %q", unmasked[0].Match.Sample, test.wantSample)
+			}
+			if len(unmasked[0].Match.Sample) != len(unmasked[0].Value) {
+				t.Fatalf("sample %q and value %q differ in length", unmasked[0].Match.Sample, unmasked[0].Value)
+			}
+		})
 	}
 }
 
@@ -242,11 +285,8 @@ func TestAnalyzerCardContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyze() error = %v", err)
 	}
-	if len(found) != 1 || found[0].Evidence.Details["finding_type"] != string(findings.PIICardWithoutContext) {
-		t.Fatalf("without-context findings = %+v", found)
-	}
-	if found[0].Status != "discovered" || found[0].Severity != "low" || found[0].Confidence != "low" {
-		t.Fatalf("without-context finding = %+v", found[0])
+	if len(found) != 0 {
+		t.Fatalf("without-context findings = %+v, want none", found)
 	}
 }
 
@@ -498,6 +538,155 @@ func TestMultipleEmailsAreDetectedIndependently(t *testing.T) {
 	}
 	if len(found) != len(wantSamples) {
 		t.Fatalf("findings = %+v, want %d independent email findings", found, len(wantSamples))
+	}
+}
+
+func TestRegressionEmailYearAndContact(t *testing.T) {
+	body := []byte(`<html><body>` +
+		`<p>&copy; 2026 Company</p>` +
+		`<p>Contact us at contact@sensemeindia.com</p>` +
+		`<div>` + strings.Repeat("archive ", 40) + `</div>` +
+		`<p>Profile: alice@sensemeindia.com</p>` +
+		`<p><a href="https://2026@sensemeindia.com/archive">archive</a></p>` +
+		`</body></html>`)
+
+	var emails []Match
+	for _, match := range AnalyzeBody(body, "") {
+		if match.Category == CategoryEmail {
+			emails = append(emails, match)
+		}
+		if match.Category == CategoryEmail && strings.HasPrefix(match.Sample, "2") {
+			t.Fatalf("copyright year leaked into an email sample: %+v", match)
+		}
+	}
+	if len(emails) != 2 {
+		t.Fatalf("email matches = %+v, want suppressed contact plus reportable profile", emails)
+	}
+	unmasked := UnmaskedMatches(body, "")
+	if len(unmasked) != 1 {
+		t.Fatalf("unmasked = %+v, want only the reportable profile email", unmasked)
+	}
+	if unmasked[0].Value != "alice@sensemeindia.com" {
+		t.Fatalf("unmasked email value = %q, want alice@sensemeindia.com", unmasked[0].Value)
+	}
+	if unmasked[0].Value == "2026@sensemeindia.com" || unmasked[0].Match.Sample == "2***@s***.com" {
+		t.Fatalf("year-like token was reported as an email: %+v", unmasked[0])
+	}
+}
+
+func TestRegressionPhoneCountryCodeMask(t *testing.T) {
+	const value = "+(91) 91508 70543"
+	body := []byte(`<html><body><p>` + value + `</p></body></html>`)
+	unmasked := UnmaskedMatches(body, "")
+	if len(unmasked) != 1 || unmasked[0].Match.Category != CategoryPhone {
+		t.Fatalf("unmasked = %+v, want one phone", unmasked)
+	}
+	if unmasked[0].Value != value {
+		t.Fatalf("phone value = %q, want %q", unmasked[0].Value, value)
+	}
+	const wantSample = "+(91) ***** ***43"
+	if unmasked[0].Match.Sample != wantSample {
+		t.Fatalf("phone sample = %q, want %q", unmasked[0].Match.Sample, wantSample)
+	}
+	if len(unmasked[0].Match.Sample) != len(unmasked[0].Value) {
+		t.Fatalf("sample %q and value %q differ in length", unmasked[0].Match.Sample, unmasked[0].Value)
+	}
+	if !strings.HasPrefix(unmasked[0].Match.Sample, "+(91)") || !strings.HasSuffix(unmasked[0].Match.Sample, "43") {
+		t.Fatalf("phone sample %q does not preserve country code and suffix", unmasked[0].Match.Sample)
+	}
+}
+
+func TestRegressionCardRequiresPaymentContext(t *testing.T) {
+	tests := []string{
+		`<html><body>Product price 4111111111111111 SKU-2026-0042</body></html>`,
+		`<html><body>Company cardboard Japanese 4111111111111111</body></html>`,
+		`<html><body>Order 4111 1111 1111 1111 reference</body></html>`,
+	}
+	for _, body := range tests {
+		for _, match := range AnalyzeBody([]byte(body), "") {
+			if match.Category == CategoryCard {
+				t.Fatalf("card without payment context reported from %q: %+v", body, match)
+			}
+		}
+		if matches := Detect([]byte(body)); len(matches) != 0 {
+			t.Fatalf("Detect(%q) = %+v, want no findings", body, matches)
+		}
+	}
+}
+
+func TestRegressionCardMaskPreservesFormat(t *testing.T) {
+	const value = "4111-1111-1111-1111"
+	body := []byte(`<html><body>Pay with card ` + value + `</body></html>`)
+	unmasked := UnmaskedMatches(body, "")
+	if len(unmasked) != 1 || unmasked[0].Match.Category != CategoryCard {
+		t.Fatalf("unmasked = %+v, want one card", unmasked)
+	}
+	if unmasked[0].Value != value {
+		t.Fatalf("card value = %q, want %q", unmasked[0].Value, value)
+	}
+	if want := "****-****-****-1111"; unmasked[0].Match.Sample != want {
+		t.Fatalf("card sample = %q, want %q", unmasked[0].Match.Sample, want)
+	}
+	if len(unmasked[0].Match.Sample) != len(unmasked[0].Value) {
+		t.Fatalf("sample %q and value %q differ in length", unmasked[0].Match.Sample, unmasked[0].Value)
+	}
+}
+
+func TestRegressionCardContextDoesNotLeakToNeighbor(t *testing.T) {
+	body := []byte(`<html><body>` +
+		`<p>Visa billing 4111 1111 1111 1111</p>` +
+		`<p>Product price 4111111111111111 SKU-2026-0042</p>` +
+		`</body></html>`)
+	unmasked := UnmaskedMatches(body, "")
+	if len(unmasked) != 1 || unmasked[0].Match.Category != CategoryCard {
+		t.Fatalf("unmasked = %+v, want only the card with its own context", unmasked)
+	}
+	if unmasked[0].Value != "4111 1111 1111 1111" {
+		t.Fatalf("card value = %q, want the Visa-billing card", unmasked[0].Value)
+	}
+}
+
+func TestEmailRFCReasonableStructure(t *testing.T) {
+	valid := []string{
+		"a@b.co",
+		"alice@example.com",
+		"bob.smith+tag@mail.example.co.uk",
+		"x@sub.domain.example.com",
+	}
+	for _, value := range valid {
+		body := []byte(`<html><body>Profile: ` + value + `</body></html>`)
+		unmasked := UnmaskedMatches(body, "")
+		if len(unmasked) != 1 || unmasked[0].Value != value {
+			t.Fatalf("valid email %q = %+v, want exactly that value", value, unmasked)
+		}
+	}
+	invalid := []string{
+		"alice..bob@example.com",
+		".alice@example.com",
+		"alice.@example.com",
+		"alice@example..com",
+		"alice@-example.com",
+		"alice@example-.com",
+		"alice@example.c",
+		"alice@example.123",
+		"alice@example",
+		"alice@@example.com",
+		"alice@exa mple.com",
+		"2026@sensemeindia.com",
+		"https://alice@example.com/",
+		"https://2026@sensemeindia.com/",
+		"alice@example.com2",
+		"alice@example.com_logo",
+		"éalice@example.com",
+		`alice<span>@</span>example.com`,
+	}
+	for _, value := range invalid {
+		body := []byte(`<html><body>` + value + `</body></html>`)
+		for _, match := range AnalyzeBody(body, "") {
+			if match.Category == CategoryEmail {
+				t.Fatalf("invalid email %q was detected: %+v", value, match)
+			}
+		}
 	}
 }
 

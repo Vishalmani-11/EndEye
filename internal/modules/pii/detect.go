@@ -31,13 +31,24 @@ const maxMatchesPerCategory = 1000
 
 var (
 	emailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,24}`)
-	phonePattern = regexp.MustCompile(`\+?[0-9][0-9() .\-]{6,}[0-9]`)
+	// Phone matching keeps the original punctuation so the reported value and
+	// its mask share the same structure. A leading plus and a parenthesized
+	// country/area code are part of the value, not stripped before matching.
+	phonePattern = regexp.MustCompile(`(?:\+?\(?[0-9]{1,4}\)?[ .\-]?){1,}[0-9]`)
 	ssnPattern   = regexp.MustCompile(`\b[0-9]{3}-[0-9]{2}-[0-9]{4}\b`)
 	ninoPattern  = regexp.MustCompile(`\b[A-Z]{2}[ ]?[0-9]{2}[ ]?[0-9]{2}[ ]?[0-9]{2}[ ]?[A-Z]\b`)
-	cardPattern  = regexp.MustCompile(`\b(?:[0-9][ \-]?){13,19}\b`)
-	ibanPattern  = regexp.MustCompile(`\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b`)
-	uuidPattern  = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-	hashPattern  = regexp.MustCompile(`(?i)\b[0-9a-f]{32,128}\b`)
+	// The final digit is mandatory so a trailing space or dash is never part
+	// of the reported card value.
+	cardPattern = regexp.MustCompile(`\b[0-9](?:[ \-]?[0-9]){12,18}\b`)
+	ibanPattern = regexp.MustCompile(`\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b`)
+	uuidPattern = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	hashPattern = regexp.MustCompile(`(?i)\b[0-9a-f]{32,128}\b`)
+
+	// "contact" is deliberately not a phone label: it appears next to
+	// unrelated numbers on contact pages. Card context is whole-word only, so
+	// substrings such as "company" (pan) and "cardboard" (card) do not count.
+	phoneContextPattern = regexp.MustCompile(`(?i)\b(?:phone|telephone|tel|mobile|cell|call|whatsapp|fax|hotline|dial)\b`)
+	cardContextPattern  = regexp.MustCompile(`(?i)\b(?:card|credit|debit|payment|visa|mastercard|amex|american\s+express|cvv|cvc|expiry|expiration|checkout|billing|cardholder)(?:\s+(?:card|number|no|nr|ending|last|digits|details)){0,2}\b`)
 )
 
 // Match is a redacted detection result. Raw values never leave the detector.
@@ -161,12 +172,17 @@ func analyzeBody(body []byte, pageURL string) ([]Match, []string) {
 		}
 		candidates = append(candidates, c)
 	}
+	// A Luhn-valid bare digit run is not enough evidence of a payment card.
+	// Collect valid candidates first, then require per-candidate payment
+	// context. This prevents a keyword that belongs to one card from
+	// validating an unrelated card next to it.
+	var cardCandidates []candidate
 	for _, loc := range cardPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
 		value := text[loc[0]:loc[1]]
 		if !validCard(value) {
 			continue
 		}
-		c := candidate{category: CategoryCard, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceHigh, context: cardContext(text, loc[0])}
+		c := candidate{category: CategoryCard, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceHigh}
 		switch {
 		case inRanges(loc[0], scriptRanges):
 			c.suppress, c.reason = true, "script_or_style"
@@ -175,7 +191,13 @@ func analyzeBody(body []byte, pageURL string) ([]Match, []string) {
 		case looksLikeTimestamp(text, loc[0], loc[1]):
 			c.suppress, c.reason = true, "timestamp"
 		}
-		candidates = append(candidates, c)
+		cardCandidates = append(cardCandidates, c)
+	}
+	applyCardContexts(text, cardCandidates)
+	for _, c := range cardCandidates {
+		if c.context == "payment" {
+			candidates = append(candidates, c)
+		}
 	}
 	for _, loc := range ibanPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
 		value := text[loc[0]:loc[1]]
@@ -190,7 +212,7 @@ func analyzeBody(body []byte, pageURL string) ([]Match, []string) {
 	}
 	for _, loc := range phonePattern.FindAllStringIndex(text, maxMatchesPerCategory) {
 		value := text[loc[0]:loc[1]]
-		if !validPhone(value, text, loc[0]) {
+		if !validPhone(value, text, loc[0], loc[1]) {
 			continue
 		}
 		c := candidate{category: CategoryPhone, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceMedium, context: "phone"}
@@ -201,8 +223,6 @@ func analyzeBody(body []byte, pageURL string) ([]Match, []string) {
 			c.suppress, c.reason = true, "identifier_like"
 		case looksLikeTimestamp(text, loc[0], loc[1]):
 			c.suppress, c.reason = true, "timestamp"
-		case !hasPhoneContext(text, loc[0]):
-			c.suppress, c.reason = true, "no_context"
 		}
 		candidates = append(candidates, c)
 	}
@@ -220,12 +240,13 @@ func aggregate(candidates []candidate, text string) ([]Match, []string) {
 	}
 	groups := make(map[key][]candidate)
 	for _, c := range candidates {
-		// Keep distinct email addresses separate so a finding's masked
-		// sample and the raw value exposed by --show-pii always come from
-		// the same literal candidate. Repeated occurrences of the same
-		// address still aggregate into one match.
+		// Keep distinct emails, phones, and cards separate so a finding's
+		// masked sample and the raw value exposed by --show-pii always come
+		// from the same literal candidate. Repeated occurrences of the same
+		// value still aggregate into one match.
 		identity := ""
-		if c.category == CategoryEmail {
+		switch c.category {
+		case CategoryEmail, CategoryPhone, CategoryCard:
 			identity = strings.ToLower(c.value)
 		}
 		k := key{category: c.category, context: c.context, suppress: c.suppress, reason: c.reason, value: identity}
@@ -507,9 +528,9 @@ func validSSN(value string) bool {
 	return digits[:3] != "666" && digits[0] != '9'
 }
 
-func validPhone(value, text string, start int) bool {
+func validPhone(value, text string, start, end int) bool {
 	digits := digitsOnly(value)
-	if len(digits) < 8 || len(digits) > 15 {
+	if len(digits) < 7 || len(digits) > 15 {
 		return false
 	}
 	if allSameDigit(digits) {
@@ -518,41 +539,159 @@ func validPhone(value, text string, start int) bool {
 	if looksLikeDate(value) {
 		return false
 	}
-	separators := strings.Count(value, "-") + strings.Count(value, " ") +
-		strings.Count(value, "(") + strings.Count(value, ")")
-	return strings.HasPrefix(strings.TrimSpace(value), "+") || separators >= 2 || hasPhoneContext(text, start)
+	if !validPhoneToken(text, start, end) {
+		return false
+	}
+
+	groups := phoneGroups(value)
+	hasPlus := strings.HasPrefix(strings.TrimSpace(value), "+")
+	hasParen := strings.ContainsAny(value, "()")
+	labeled := hasPhoneContext(text, start)
+
+	// A leading plus is the strongest international signal. A parenthesized
+	// country or area code is also structural. Without either, require enough
+	// grouped digits or an explicit phone label; a bare unlabeled run is an
+	// identifier or price, not a phone number.
+	if hasPlus {
+		return true
+	}
+	if hasParen {
+		return len(digits) >= 10
+	}
+	if len(groups) == 0 || isYearGroup(groups[0]) {
+		return false
+	}
+	if len(groups) > 5 {
+		return false
+	}
+	if len(digits) < 10 {
+		return labeled
+	}
+	if len(digits) > 13 && !labeled {
+		return false
+	}
+	if len(groups) < 2 {
+		return labeled
+	}
+	return true
 }
 
-func hasPhoneContext(text string, start int) bool {
-	from := start - 48
-	if from < 0 {
-		from = 0
+// validPhoneToken rejects a candidate that is only a slice of a larger
+// identifier, URL, email, or numeric run. A trailing sentence period or dash
+// is allowed, but not when it continues into another token.
+func validPhoneToken(text string, start, end int) bool {
+	if start < 0 || end > len(text) || start >= end {
+		return false
 	}
-	context := strings.ToLower(text[from:start])
-	for _, marker := range []string{"phone", "telephone", "tel", "mobile", "fax", "contact", "call", "whatsapp"} {
-		if strings.Contains(context, marker) {
-			return true
+	if start > 0 {
+		previous, _ := utf8.DecodeLastRuneInString(text[:start])
+		if isPhoneTokenRune(previous) {
+			return false
 		}
+		if previous == '-' || previous == '.' {
+			before := rune(0)
+			if start > 1 {
+				before, _ = utf8.DecodeLastRuneInString(text[:start-1])
+			}
+			if unicode.IsLetter(before) || unicode.IsDigit(before) {
+				return false
+			}
+		}
+	}
+	if end < len(text) {
+		next, size := utf8.DecodeRuneInString(text[end:])
+		switch {
+		case next == '.' || next == '-':
+			rest := text[end+size:]
+			if rest != "" {
+				after, _ := utf8.DecodeRuneInString(rest)
+				if isPhoneTokenRune(after) {
+					return false
+				}
+			}
+		case isPhoneTokenRune(next):
+			return false
+		}
+	}
+	return true
+}
+
+func isPhoneTokenRune(r rune) bool {
+	if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return true
+	}
+	switch r {
+	case '@', '_', '%', '+', '/', '\\':
+		return true
 	}
 	return false
 }
 
-func cardContext(text string, start int) string {
-	from := start - 80
-	if from < 0 {
-		from = 0
+func phoneGroups(value string) []string {
+	return strings.FieldsFunc(value, func(r rune) bool { return r < '0' || r > '9' })
+}
+
+func isYearGroup(group string) bool {
+	if len(group) != 4 {
+		return false
 	}
-	to := start + 80
-	if to > len(text) {
-		to = len(text)
+	year, err := strconv.Atoi(group)
+	return err == nil && year >= 1900 && year <= 2100
+}
+
+// hasPhoneContext accepts a label only when it is on the same line and no
+// other digit run or sentence boundary sits between the label and the value.
+// This prevents "Phone:" for one number from labeling an unrelated number
+// later in the window.
+func hasPhoneContext(text string, start int) bool {
+	lineStart := start
+	for lineStart > 0 && text[lineStart-1] != '\n' && text[lineStart-1] != '\r' {
+		lineStart--
 	}
-	context := strings.ToLower(text[from:to])
-	for _, marker := range []string{"card", "credit", "debit", "payment", "visa", "mastercard", "amex", "american express", "cvv", "cvc", "expiry", "expiration", "billing", "pan", "cardholder"} {
-		if strings.Contains(context, marker) {
-			return "payment"
+	from := start - 48
+	if from < lineStart {
+		from = lineStart
+	}
+	if from >= start {
+		return false
+	}
+	before := text[from:start]
+	for _, loc := range phoneContextPattern.FindAllStringIndex(before, -1) {
+		gap := before[loc[1]:]
+		if len(gap) > 24 || strings.ContainsAny(gap, "0123456789.!?;") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// applyCardContexts accepts a payment keyword only when it appears on the
+// same line before the card and after the previous card on that line. A
+// keyword that belongs to one card therefore cannot also validate an
+// unrelated Luhn-valid run next to it.
+func applyCardContexts(text string, cards []candidate) {
+	for i := range cards {
+		lineStart := cards[i].start
+		for lineStart > 0 && text[lineStart-1] != '\n' && text[lineStart-1] != '\r' {
+			lineStart--
+		}
+		from := cards[i].start - 48
+		if from < lineStart {
+			from = lineStart
+		}
+		for j := range cards {
+			if j != i && cards[j].end <= cards[i].start && cards[j].end > from {
+				from = cards[j].end
+			}
+		}
+		if from >= cards[i].start {
+			continue
+		}
+		if cardContextPattern.MatchString(text[from:cards[i].start]) {
+			cards[i].context = "payment"
 		}
 	}
-	return "none"
 }
 
 func looksLikeTimestamp(text string, start, end int) bool {
@@ -678,16 +817,88 @@ func mask(category Category, value string) string {
 	case CategoryEmail:
 		return redact.Email(value)
 	case CategoryPhone:
-		return redact.Phone(value)
+		return phoneMask(value)
 	case CategoryGovernmentID:
 		return redact.Identifier(value)
 	case CategoryCard:
-		return redact.Card(value)
+		return cardMask(value)
 	case CategoryFinancial:
 		return redact.Financial(value)
 	default:
 		return "[redacted-pii]"
 	}
+}
+
+// phoneMask preserves the value's punctuation and length, keeps a leading
+// country code visible, and reveals only the final two digits. The sample is
+// therefore structurally comparable with the unmasked value shown by
+// --show-pii.
+func phoneMask(value string) string {
+	digits := digitsOnly(value)
+	if len(digits) < 2 {
+		return "[redacted-pii]"
+	}
+	keepPrefix := phonePrefixDigits(value)
+	keepFromSuffix := len(digits) - 2
+	out := []byte(value)
+	seen := 0
+	for i := 0; i < len(out); i++ {
+		if out[i] < '0' || out[i] > '9' {
+			continue
+		}
+		if seen >= keepPrefix && seen < keepFromSuffix {
+			out[i] = '*'
+		}
+		seen++
+	}
+	return string(out)
+}
+
+// phonePrefixDigits returns how many leading digits belong to a visible
+// international prefix: +1, +44, or a parenthesized +(91). It never returns
+// more than three digits.
+func phonePrefixDigits(value string) int {
+	if !strings.HasPrefix(value, "+") {
+		return 0
+	}
+	i := 1
+	if i < len(value) && value[i] == '(' {
+		count := 0
+		for j := i + 1; j < len(value) && value[j] != ')'; j++ {
+			if value[j] >= '0' && value[j] <= '9' {
+				count++
+			}
+		}
+		return count
+	}
+	count := 0
+	for i < len(value) && count < 3 && value[i] >= '0' && value[i] <= '9' {
+		count++
+		i++
+	}
+	return count
+}
+
+// cardMask preserves separators and length while revealing only the final
+// four digits.
+func cardMask(value string) string {
+	digits := digitsOnly(value)
+	if len(digits) < 4 {
+		return "[redacted-pii]"
+	}
+	keepFrom := len(digits) - 4
+	out := []byte(value)
+	seen := 0
+	for i := 0; i < len(out); i++ {
+		if out[i] < '0' || out[i] > '9' {
+			continue
+		}
+		if seen < keepFrom {
+			out[i] = '*'
+		}
+		seen++
+	}
+	return string(out)
 }
 
 func isPublicContact(text, value string, start int, pageURL string) bool {

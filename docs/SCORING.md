@@ -95,6 +95,42 @@ conservative indicators permitted by the module rules ("other identifiers:
 only with checksum or strong context"). The remaining rows implement the M3
 table exactly.
 
+## PII context, boundaries, and masking
+
+The passive PII analyzer reports only one literal candidate per finding. The
+masked `sample` and the value shown by the explicit `--show-pii` terminal flag
+must come from the same substring; a mask never confirms a value it did not
+detect.
+
+- **Email.** The value is one contiguous RFC-reasonable token. The detector
+  never joins a local part to a domain across whitespace, HTML tags, or
+  unrelated text. Numeric-only local parts (for example a copyright year) and
+  URL userinfo (`https://2026@example.com/`) are not emails. Public contact
+  addresses remain suppressed as before.
+- **Phone.** The value keeps its original formatting. A leading international
+  `+` prefix, a parenthesized country/area code, or grouped digits separated by
+  space, hyphen, or dot is structural phone evidence and is reported without a
+  nearby label. A bare digit run is reported only when a phone label (`phone`,
+  `telephone`, `tel`, `mobile`, `cell`, `call`, `whatsapp`, `fax`, `hotline`,
+  `dial`) is on the same line immediately before it; unlabeled bare runs,
+  year-led concatenations, and identifiers are rejected. The phone mask
+  preserves the value's length and punctuation, keeps the country prefix
+  visible, and reveals only the final two digits (for example
+  `+(91) ***** ***43` for `+(91) 91508 70543`). The existing
+  `pii.phone.with_context` row covers both explicit labels and structural
+  formatting.
+- **Card.** A Luhn-valid digit run is not by itself a payment card. The analyzer
+  requires a whole-word payment keyword (`card`, `credit`, `debit`, `payment`,
+  `visa`, `mastercard`, `amex`, `american express`, `cvv`, `cvc`, `expiry`,
+  `expiration`, `checkout`, `billing`, `cardholder`, and common labels such as
+  `card number`) on the same line before the number and after the previous card
+  on that line. Price, SKU, order, and product identifiers without that context
+  are not reported, and substrings such as `company` (`pan`) or `cardboard`
+  (`card`) do not count. The `pii.card.without_context` scoring row remains for
+  schema compatibility, but the passive PII analyzer does not emit it by
+  default. The card mask preserves separators and length and reveals only the
+  final four digits.
+
 ## Misconfiguration indicators
 
 The `misconfig` module reads only response metadata and bodies already fetched
