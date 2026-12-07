@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime"
 	"net/url"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -136,7 +137,8 @@ func (a *Analyzer) analyzePage(in core.ScanInput, page endpoint.Endpoint, observ
 			})
 			continue
 		}
-		finding, err := reflectionFinding(in, page, obs, param.Name, ref)
+		attribution := attributeReflection(in.Observations, page.URL, param.Name, value, ref.context)
+		finding, err := reflectionFinding(in, page, obs, param.Name, ref, attribution)
 		if err := add(finding, err); err != nil {
 			return err
 		}
@@ -160,13 +162,117 @@ func queryValues(raw string) url.Values {
 	return parsed.Query()
 }
 
-func reflectionFinding(in core.ScanInput, page endpoint.Endpoint, obs observation.Response, parameter string, ref reflection) (findings.Finding, error) {
+// reflectionAttribution records whether an already-retained response without
+// the reflected value supports attributing it to the tested parameter.
+type reflectionAttribution string
+
+const (
+	reflectionAttributionNotCompared    reflectionAttribution = "not_compared"
+	reflectionAttributionSupported      reflectionAttribution = "supported"
+	reflectionAttributionNotEstablished reflectionAttribution = "not_established"
+
+	reflectionNotComparedNote = "attribution not compared: no response without this value was crawled"
+	reflectionSupportedNote   = "attribution supported by a crawled response without this value"
+)
+
+// attributeReflection compares the reflected value with other retained
+// responses for the same normalized path. It performs no requests.
+func attributeReflection(observations []observation.Response, pageURL, parameter, value, context string) reflectionAttribution {
+	pageOrigin, pagePath, ok := normalizedPathKey(pageURL)
+	if !ok {
+		return reflectionAttributionNotCompared
+	}
+	compared := false
+	for _, candidate := range observations {
+		if candidate.Method != endpoint.MethodGET || len(candidate.Body) == 0 || candidate.URL == pageURL {
+			continue
+		}
+		origin, candidatePath, ok := normalizedPathKey(candidate.URL)
+		if !ok || origin != pageOrigin || candidatePath != pagePath {
+			continue
+		}
+		parsed, err := url.Parse(candidate.URL)
+		if err != nil {
+			continue
+		}
+		query, err := url.ParseQuery(parsed.RawQuery)
+		if err != nil || containsQueryValue(query[parameter], value) {
+			continue
+		}
+		compared = true
+		if textReflectedInContext(string(candidate.Body), value, context) {
+			return reflectionAttributionNotEstablished
+		}
+	}
+	if compared {
+		return reflectionAttributionSupported
+	}
+	return reflectionAttributionNotCompared
+}
+
+func normalizedPathKey(rawURL string) (origin, cleanPath string, ok bool) {
+	normalized, err := endpoint.NormalizeURL(rawURL)
+	if err != nil {
+		return "", "", false
+	}
+	parsed, err := url.Parse(normalized)
+	if err != nil {
+		return "", "", false
+	}
+	cleanPath = path.Clean(parsed.EscapedPath())
+	if cleanPath == "." {
+		cleanPath = "/"
+	}
+	return strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host), cleanPath, true
+}
+
+func containsQueryValue(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
+func textReflectedInContext(body, value, context string) bool {
+	if value == "" {
+		return false
+	}
+	for offset := 0; offset < len(body); {
+		relative := strings.Index(body[offset:], value)
+		if relative < 0 {
+			return false
+		}
+		index := offset + relative
+		if htmlContext(body, index) == context {
+			return true
+		}
+		offset = index + len(value)
+	}
+	return false
+}
+
+func reflectionFinding(in core.ScanInput, page endpoint.Endpoint, obs observation.Response, parameter string, ref reflection, attribution reflectionAttribution) (findings.Finding, error) {
 	url := findings.SafeURL(page.URL)
 	indicator := findings.XSSReflectionUnencoded
 	observed := "The query value was observed unencoded in an HTML " + ref.context + " context. No executable payload was sent."
 	if ref.context == "RCDATA text" {
 		indicator = findings.XSSReflectionRCDATA
 		observed = "The query value was observed unencoded in an HTML RCDATA (title/textarea) context. Breaking out requires injecting the matching closing tag. No executable payload was sent."
+	}
+	switch attribution {
+	case reflectionAttributionNotEstablished:
+		if ref.context == "RCDATA text" {
+			indicator = findings.XSSReflectionRCDATAUnattributed
+		} else {
+			indicator = findings.XSSReflectionUnencodedUnattributed
+		}
+		observed += " " + findings.ReflectionAttributionNotEstablishedNote
+	case reflectionAttributionSupported:
+		observed += " " + reflectionSupportedNote
+	default:
+		observed += " " + reflectionNotComparedNote
 	}
 	evidence := findings.BuildEvidence(findings.EvidenceInput{
 		DetectionMethod: "passive response-body reflection comparison",
@@ -177,12 +283,20 @@ func reflectionFinding(in core.ScanInput, page endpoint.Endpoint, obs observatio
 			"parameter":      parameter,
 			"context":        ref.context,
 			"encoding":       ref.encoding,
+			"attribution":    string(attribution),
 			"content_type":   obs.ContentType,
 			"body_truncated": strconv.FormatBool(obs.Truncated),
 		},
 	})
-	return scoredFinding(in, indicator, url, page.Method, parameter, evidence,
+	finding, err := scoredFinding(in, indicator, url, page.Method, parameter, evidence,
 		"Apply context-appropriate output encoding (HTML, attribute, JavaScript, and URL), validate input, and add a restrictive Content Security Policy.")
+	if err != nil {
+		return findings.Finding{}, err
+	}
+	if finding.ID != "" && attribution == reflectionAttributionNotEstablished {
+		finding.Evidence.Details["cannot_conclude"] += " " + findings.ReflectionAttributionNotEstablishedNote
+	}
+	return finding, nil
 }
 
 func scoredFinding(in core.ScanInput, indicator findings.Indicator, url string, method endpoint.Method, parameter string, evidence findings.Evidence, remediation string) (findings.Finding, error) {

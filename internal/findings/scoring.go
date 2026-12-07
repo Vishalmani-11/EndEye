@@ -8,16 +8,18 @@ type Indicator string
 
 const (
 	// XSS indicators.
-	XSSReflectionUnencoded     Indicator = "xss.reflection.unencoded"
-	XSSReflectionRCDATA        Indicator = "xss.reflection.rcdata_unencoded"
-	XSSReflectionEncoded       Indicator = "xss.reflection.encoded_neutralized"
-	XSSReflectionShortOrCommon Indicator = "xss.reflection.short_or_common"
-	XSSDOMSinkOnly             Indicator = "xss.dom.sink_only"
-	XSSDOMSourceSinkFlow       Indicator = "xss.dom.source_sink_flow"
-	XSSDOMSourceSinkSameFile   Indicator = "xss.dom.source_sink_same_file"
-	XSSDOMSourceEval           Indicator = "xss.dom.source_eval"
-	XSSStoredLead              Indicator = "xss.stored.lead"
-	XSSEditEndpointOnly        Indicator = "xss.stored.edit_endpoint_only"
+	XSSReflectionUnencoded             Indicator = "xss.reflection.unencoded"
+	XSSReflectionRCDATA                Indicator = "xss.reflection.rcdata_unencoded"
+	XSSReflectionUnencodedUnattributed Indicator = "xss.reflection.unencoded_unattributed"
+	XSSReflectionRCDATAUnattributed    Indicator = "xss.reflection.rcdata_unattributed"
+	XSSReflectionEncoded               Indicator = "xss.reflection.encoded_neutralized"
+	XSSReflectionShortOrCommon         Indicator = "xss.reflection.short_or_common"
+	XSSDOMSinkOnly                     Indicator = "xss.dom.sink_only"
+	XSSDOMSourceSinkFlow               Indicator = "xss.dom.source_sink_flow"
+	XSSDOMSourceSinkSameFile           Indicator = "xss.dom.source_sink_same_file"
+	XSSDOMSourceEval                   Indicator = "xss.dom.source_eval"
+	XSSStoredLead                      Indicator = "xss.stored.lead"
+	XSSEditEndpointOnly                Indicator = "xss.stored.edit_endpoint_only"
 
 	// CSRF indicators.
 	CSRFStateChangingNoTokenAuth   Indicator = "csrf.state_changing.no_token.authenticated"
@@ -62,6 +64,11 @@ const (
 	PIISuppressed         Indicator = "pii.suppressed"
 )
 
+// ReflectionAttributionNotEstablishedNote is shared by the scoring table and
+// the XSS analyzer. A reflection whose value also appears in a comparison
+// response is still emitted, but at lower confidence and with this limitation.
+const ReflectionAttributionNotEstablishedNote = "attribution not established: the same text appears when the parameter is absent or different"
+
 // ScoreRule is one row of the M3 scoring table. Finding is false when the
 // observation is recorded as an endpoint observation instead of a finding.
 type ScoreRule struct {
@@ -80,6 +87,8 @@ var scoringTable = []ScoreRule{
 	// XSS.
 	{XSSReflectionUnencoded, StatusPotential, SeverityMedium, ConfidenceMedium, "Reflected input in an executable HTML context", true, "Passive reflection does not prove script execution; a browser and a controlled active check are required."},
 	{XSSReflectionRCDATA, StatusPotential, SeverityMedium, ConfidenceMedium, "Reflected input in HTML RCDATA context (title/textarea)", true, "Passive reflection does not prove that the matching closing tag can be injected or that script executes; a browser and a controlled active check are required."},
+	{XSSReflectionUnencodedUnattributed, StatusPotential, SeverityMedium, ConfidenceLow, "Reflected input in an executable HTML context", true, "Passive reflection does not prove script execution; a browser and a controlled active check are required. " + ReflectionAttributionNotEstablishedNote},
+	{XSSReflectionRCDATAUnattributed, StatusPotential, SeverityMedium, ConfidenceLow, "Reflected input in HTML RCDATA context (title/textarea)", true, "Passive reflection does not prove that the matching closing tag can be injected or that script executes; a browser and a controlled active check are required. " + ReflectionAttributionNotEstablishedNote},
 	{XSSReflectionEncoded, StatusDiscovered, SeverityInformational, ConfidenceLow, "Reflected input with observed contextual encoding", false, "Encoding was observed, but it does not prove safety in every browser or context."},
 	{XSSReflectionShortOrCommon, StatusDiscovered, SeverityInformational, ConfidenceLow, "Short or common reflected value", false, "A short or numeric value is too common to attribute to the tested input."},
 	{XSSDOMSinkOnly, StatusDiscovered, SeverityInformational, ConfidenceLow, "Potentially unsafe DOM sink observed", true, "A sink name alone is not evidence that attacker-controlled data reaches it."},

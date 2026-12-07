@@ -33,21 +33,30 @@ func xssPage(pageURL string, params []endpoint.Parameter, forms []endpoint.Form)
 	}
 }
 
-func xssInput(pages []endpoint.Endpoint, body string, scripts []observation.Script, withObservation bool) core.ScanInput {
-	in := core.ScanInput{
-		Endpoints: endpoint.NewSnapshot(pages),
-		Scripts:   scripts,
-		Clock:     xssClock{now: xssTime},
+func xssObservation(rawURL, body string) observation.Response {
+	return observation.Response{
+		URL:          rawURL,
+		Method:       endpoint.MethodGET,
+		StatusCode:   200,
+		ContentType:  "text/html",
+		Body:         []byte(body),
+		DiscoveredAt: xssTime,
 	}
+}
+
+func xssInputWithObservations(pages []endpoint.Endpoint, observations []observation.Response, scripts []observation.Script) core.ScanInput {
+	return core.ScanInput{
+		Endpoints:    endpoint.NewSnapshot(pages),
+		Observations: observations,
+		Scripts:      scripts,
+		Clock:        xssClock{now: xssTime},
+	}
+}
+
+func xssInput(pages []endpoint.Endpoint, body string, scripts []observation.Script, withObservation bool) core.ScanInput {
+	in := xssInputWithObservations(pages, nil, scripts)
 	if withObservation && len(pages) > 0 {
-		in.Observations = []observation.Response{{
-			URL:          pages[0].URL,
-			Method:       endpoint.MethodGET,
-			StatusCode:   200,
-			ContentType:  "text/html",
-			Body:         []byte(body),
-			DiscoveredAt: xssTime,
-		}}
+		in.Observations = []observation.Response{xssObservation(pages[0].URL, body)}
 	}
 	return in
 }
@@ -543,6 +552,204 @@ func TestAnalyzeRCDATAReflection(t *testing.T) {
 				t.Fatalf("observed text does not explain RCDATA breakout: %q", finding.Evidence.Summary)
 			}
 		})
+	}
+}
+
+func TestAnalyzeReflectionAttribution(t *testing.T) {
+	const (
+		notEstablished = "attribution not established: the same text appears when the parameter is absent or different"
+		supported      = "attribution supported by a crawled response without this value"
+		notCompared    = "attribution not compared: no response without this value was crawled"
+	)
+	tests := []struct {
+		name            string
+		pageURL         string
+		body            string
+		comparisons     []observation.Response
+		wantConfidence  string
+		wantType        string
+		wantAttribution string
+		wantNote        string
+		wantContext     string
+	}{
+		{
+			name:            "value present without parameter lowers confidence",
+			pageURL:         "https://example.com/search?q=AttributionNeedle",
+			body:            `<html><body><p>AttributionNeedle</p></body></html>`,
+			comparisons:     []observation.Response{xssObservation("https://example.com/search", `<html><body><p>AttributionNeedle</p></body></html>`)},
+			wantConfidence:  "low",
+			wantType:        "xss.reflection.unencoded_unattributed",
+			wantAttribution: "not_established",
+			wantNote:        notEstablished,
+			wantContext:     "text",
+		},
+		{
+			name:            "value present with a different parameter value lowers confidence",
+			pageURL:         "https://example.com/search?q=AttributionNeedle",
+			body:            `<html><body><p>AttributionNeedle</p></body></html>`,
+			comparisons:     []observation.Response{xssObservation("https://example.com/search?q=OtherNeedle", `<html><body><p>AttributionNeedle</p></body></html>`)},
+			wantConfidence:  "low",
+			wantType:        "xss.reflection.unencoded_unattributed",
+			wantAttribution: "not_established",
+			wantNote:        notEstablished,
+			wantContext:     "text",
+		},
+		{
+			name:            "value present with an unrelated query variant lowers confidence",
+			pageURL:         "https://example.com/search?q=AttributionNeedle",
+			body:            `<html><body><p>AttributionNeedle</p></body></html>`,
+			comparisons:     []observation.Response{xssObservation("https://example.com/search?lang=en", `<html><body><p>AttributionNeedle</p></body></html>`)},
+			wantConfidence:  "low",
+			wantType:        "xss.reflection.unencoded_unattributed",
+			wantAttribution: "not_established",
+			wantNote:        notEstablished,
+			wantContext:     "text",
+		},
+		{
+			name:            "trailing slash is the same normalized path",
+			pageURL:         "https://example.com/search?q=AttributionNeedle",
+			body:            `<html><body><p>AttributionNeedle</p></body></html>`,
+			comparisons:     []observation.Response{xssObservation("https://example.com/search/", `<html><body><p>AttributionNeedle</p></body></html>`)},
+			wantConfidence:  "low",
+			wantType:        "xss.reflection.unencoded_unattributed",
+			wantAttribution: "not_established",
+			wantNote:        notEstablished,
+			wantContext:     "text",
+		},
+		{
+			name:            "a different path is not a comparison",
+			pageURL:         "https://example.com/search?q=AttributionNeedle",
+			body:            `<html><body><p>AttributionNeedle</p></body></html>`,
+			comparisons:     []observation.Response{xssObservation("https://example.com/other", `<html><body><p>AttributionNeedle</p></body></html>`)},
+			wantConfidence:  "medium",
+			wantType:        "xss.reflection.unencoded",
+			wantAttribution: "not_compared",
+			wantNote:        notCompared,
+			wantContext:     "text",
+		},
+		{
+			name:            "a different origin is not a comparison",
+			pageURL:         "https://example.com/search?q=AttributionNeedle",
+			body:            `<html><body><p>AttributionNeedle</p></body></html>`,
+			comparisons:     []observation.Response{xssObservation("https://other.example/search", `<html><body><p>AttributionNeedle</p></body></html>`)},
+			wantConfidence:  "medium",
+			wantType:        "xss.reflection.unencoded",
+			wantAttribution: "not_compared",
+			wantNote:        notCompared,
+			wantContext:     "text",
+		},
+		{
+			name:            "value only with parameter supports attribution",
+			pageURL:         "https://example.com/search?q=AttributionNeedle",
+			body:            `<html><body><p>AttributionNeedle</p></body></html>`,
+			comparisons:     []observation.Response{xssObservation("https://example.com/search", `<html><body><p>different page</p></body></html>`)},
+			wantConfidence:  "medium",
+			wantType:        "xss.reflection.unencoded",
+			wantAttribution: "supported",
+			wantNote:        supported,
+			wantContext:     "text",
+		},
+		{
+			name:            "no comparison response keeps confidence",
+			pageURL:         "https://example.com/search?q=AttributionNeedle",
+			body:            `<html><body><p>AttributionNeedle</p></body></html>`,
+			wantConfidence:  "medium",
+			wantType:        "xss.reflection.unencoded",
+			wantAttribution: "not_compared",
+			wantNote:        notCompared,
+			wantContext:     "text",
+		},
+		{
+			name:            "title value in bare page title lowers confidence",
+			pageURL:         "https://example.com/donate?q=DonateNow",
+			body:            `<html><head><title>DonateNow</title></head><body>Donate</body></html>`,
+			comparisons:     []observation.Response{xssObservation("https://example.com/donate", `<html><head><title>DonateNow</title></head><body>Donate</body></html>`)},
+			wantConfidence:  "low",
+			wantType:        "xss.reflection.rcdata_unattributed",
+			wantAttribution: "not_established",
+			wantNote:        notEstablished,
+			wantContext:     "RCDATA text",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			page := xssPage(tt.pageURL, queryParam("q"), nil)
+			observations := append([]observation.Response{xssObservation(tt.pageURL, tt.body)}, tt.comparisons...)
+			found, err := New().Analyze(context.Background(), xssInputWithObservations([]endpoint.Endpoint{page}, observations, nil))
+			if err != nil {
+				t.Fatalf("Analyze() error = %v", err)
+			}
+			if len(found) != 1 {
+				t.Fatalf("findings = %+v", found)
+			}
+			finding := found[0]
+			if got := string(finding.Confidence); got != tt.wantConfidence {
+				t.Fatalf("confidence = %q, want %q", got, tt.wantConfidence)
+			}
+			if finding.Status != "potential" || finding.Severity != "medium" {
+				t.Fatalf("finding = %+v", finding)
+			}
+			if got := finding.Evidence.Details["finding_type"]; got != tt.wantType {
+				t.Fatalf("finding_type = %q, want %q", got, tt.wantType)
+			}
+			if got := finding.Evidence.Details["attribution"]; got != tt.wantAttribution {
+				t.Fatalf("attribution = %q, want %q", got, tt.wantAttribution)
+			}
+			if !strings.Contains(finding.Evidence.Summary, tt.wantNote) {
+				t.Fatalf("observed text %q does not contain %q", finding.Evidence.Summary, tt.wantNote)
+			}
+			if got := finding.Evidence.Details["context"]; got != tt.wantContext {
+				t.Fatalf("context = %q, want %q", got, tt.wantContext)
+			}
+			if tt.wantAttribution == "not_established" {
+				got := finding.Evidence.Details["cannot_conclude"]
+				if !strings.Contains(got, tt.wantNote) || !strings.Contains(got, "does not prove") {
+					t.Fatalf("cannot_conclude %q does not retain the base limitation and %q", got, tt.wantNote)
+				}
+			}
+		})
+	}
+}
+
+func TestAnalyzeShortOrCommonReflectionWithComparisonIsObservationOnly(t *testing.T) {
+	page := xssPage("https://example.com/search?q=test", queryParam("q"), nil)
+	observations := []observation.Response{
+		xssObservation(page.URL, `<html><body>test</body></html>`),
+		xssObservation("https://example.com/search", `<html><body>test</body></html>`),
+	}
+	var recorded []endpoint.Observation
+	in := xssInputWithObservations([]endpoint.Endpoint{page}, observations, nil)
+	in.Observe = func(obs endpoint.Observation) { recorded = append(recorded, obs) }
+	found, err := New().Analyze(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("short/common value produced findings: %+v", found)
+	}
+	if len(recorded) != 1 || !strings.Contains(recorded[0].Text, "Short or common") {
+		t.Fatalf("observations = %+v", recorded)
+	}
+}
+
+func TestAnalyzeEncodedReflectionWithComparisonIsObservationOnly(t *testing.T) {
+	page := xssPage("https://example.com/search?q=hello%3Cworld", queryParam("q"), nil)
+	observations := []observation.Response{
+		xssObservation(page.URL, `<html><body>hello&lt;world</body></html>`),
+		xssObservation("https://example.com/search", `<html><body>hello&lt;world</body></html>`),
+	}
+	var recorded []endpoint.Observation
+	in := xssInputWithObservations([]endpoint.Endpoint{page}, observations, nil)
+	in.Observe = func(obs endpoint.Observation) { recorded = append(recorded, obs) }
+	found, err := New().Analyze(context.Background(), in)
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("encoded reflection produced findings: %+v", found)
+	}
+	if len(recorded) != 1 || !strings.Contains(recorded[0].Text, "encoding") {
+		t.Fatalf("observations = %+v", recorded)
 	}
 }
 

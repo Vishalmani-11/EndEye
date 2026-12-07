@@ -33,6 +33,8 @@ CLI exit code.
 | --- | --- | --- | --- | --- |
 | `xss.reflection.unencoded` | potential | medium | medium | Finding |
 | `xss.reflection.rcdata_unencoded` | potential | medium | medium | Finding |
+| `xss.reflection.unencoded_unattributed` | potential | medium | low | Finding |
+| `xss.reflection.rcdata_unattributed` | potential | medium | low | Finding |
 | `xss.reflection.encoded_neutralized` | discovered | informational | low | Observation |
 | `xss.reflection.short_or_common` | discovered | informational | low | Observation |
 | `xss.dom.sink_only` | discovered | informational | low | Finding |
@@ -87,6 +89,36 @@ A reflection inside `<title>` or `<textarea>` uses the
 `xss.reflection.rcdata_unencoded` row. Its observed text states that breaking
 out of RCDATA requires the matching closing tag (`</title>` or `</textarea>`).
 Status, severity, and confidence match the general unencoded-reflection row.
+When the same text also appears in the same RCDATA context in a comparison
+response, the `xss.reflection.rcdata_unattributed` row is used instead.
+
+## XSS reflection attribution
+
+A reflected value is attributed to its query parameter only when comparison
+responses support that. The analyzer uses response bodies already retained by
+the crawler in `core.ScanInput.Observations`; it never sends an extra request
+and never follows a redirect or inferred endpoint.
+
+For page `P`, parameter `X`, and value `V`, the analyzer looks for other
+retained GET responses on the same normalized scheme, host, and path whose `X`
+is absent or different. Paths are compared after cleaning trailing slashes and
+dot segments. The comparison set includes the bare path and other query
+variants.
+
+| Comparison result | Indicator | Confidence | Evidence note |
+| --- | --- | --- | --- |
+| `V` appears in the same HTML context in a comparison response | `xss.reflection.unencoded_unattributed` or `xss.reflection.rcdata_unattributed` | one level lower (`medium` to `low`, never below `low`) | `attribution not established: the same text appears when the parameter is absent or different` |
+| A comparison response exists and `V` does not appear in that context | existing row (`xss.reflection.unencoded` or `xss.reflection.rcdata_unencoded`) | unchanged | `attribution supported by a crawled response without this value` |
+| No comparison response was retained | existing row | unchanged | `attribution not compared: no response without this value was crawled` |
+
+For `not_established`, the note is also recorded in `cannot_conclude`. The
+finding is still emitted: the comparison weakens attribution, it does not prove
+the reflection is safe. An encoded reflection and a short or common value stay
+observation-only regardless of comparison results.
+
+The two lowered-confidence indicators are separate scoring rows so the
+adjustment is visible in the table and covered by table-driven tests. Status,
+severity, title, and remediation are otherwise identical to the base row.
 
 ## XSS DOM minified and vendor cap
 

@@ -59,6 +59,8 @@ func TestScoringTableCoversM3Rows(t *testing.T) {
 	required := []Indicator{
 		XSSReflectionUnencoded,
 		XSSReflectionRCDATA,
+		XSSReflectionUnencodedUnattributed,
+		XSSReflectionRCDATAUnattributed,
 		XSSReflectionEncoded,
 		XSSReflectionShortOrCommon,
 		XSSDOMSinkOnly,
@@ -119,6 +121,8 @@ func TestScoringTableMatchesSpecifiedValues(t *testing.T) {
 	}{
 		{XSSReflectionUnencoded, StatusPotential, SeverityMedium, ConfidenceMedium, true},
 		{XSSReflectionRCDATA, StatusPotential, SeverityMedium, ConfidenceMedium, true},
+		{XSSReflectionUnencodedUnattributed, StatusPotential, SeverityMedium, ConfidenceLow, true},
+		{XSSReflectionRCDATAUnattributed, StatusPotential, SeverityMedium, ConfidenceLow, true},
 		{XSSReflectionEncoded, StatusDiscovered, SeverityInformational, ConfidenceLow, false},
 		{XSSReflectionShortOrCommon, StatusDiscovered, SeverityInformational, ConfidenceLow, false},
 		{XSSDOMSinkOnly, StatusDiscovered, SeverityInformational, ConfidenceLow, true},
@@ -171,6 +175,42 @@ func TestScoringTableMatchesSpecifiedValues(t *testing.T) {
 			if rule.Status != tt.status || rule.Severity != tt.severity || rule.Confidence != tt.confidence || rule.Finding != tt.finding {
 				t.Fatalf("rule = %+v, want status=%s severity=%s confidence=%s finding=%v",
 					rule, tt.status, tt.severity, tt.confidence, tt.finding)
+			}
+		})
+	}
+}
+
+func TestReflectionAttributionConfidenceAdjustment(t *testing.T) {
+	tests := []struct {
+		name     string
+		base     Indicator
+		adjusted Indicator
+	}{
+		{"unencoded", XSSReflectionUnencoded, XSSReflectionUnencodedUnattributed},
+		{"rcdata", XSSReflectionRCDATA, XSSReflectionRCDATAUnattributed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base, ok := RuleFor(tt.base)
+			if !ok {
+				t.Fatalf("base rule %q is missing", tt.base)
+			}
+			adjusted, ok := RuleFor(tt.adjusted)
+			if !ok {
+				t.Fatalf("adjusted rule %q is missing", tt.adjusted)
+			}
+			if base.Confidence != ConfidenceMedium || adjusted.Confidence != ConfidenceLow {
+				t.Fatalf("confidence base=%s adjusted=%s, want medium lowered one level to low (the floor)", base.Confidence, adjusted.Confidence)
+			}
+			if adjusted.Status != base.Status || adjusted.Severity != base.Severity || adjusted.Title != base.Title || !adjusted.Finding {
+				t.Fatalf("adjusted rule changed more than confidence: base=%+v adjusted=%+v", base, adjusted)
+			}
+			if !strings.Contains(adjusted.CannotConclude, "attribution not established") {
+				t.Fatalf("cannot_conclude does not explain attribution: %q", adjusted.CannotConclude)
+			}
+			applied := ApplyRule(adjusted, Params{Evidence: Evidence{}})
+			if applied.Confidence != ConfidenceLow {
+				t.Fatalf("ApplyRule confidence = %s, want low", applied.Confidence)
 			}
 		})
 	}
