@@ -234,3 +234,95 @@ but there is no minified-file classification.
   existing ordinal in `observation.Script`; Step 2/3 must add an additive field
   or compute a stable source identity in `javascript.Analyze`. The stable choice
   must also make two identical inline scripts deterministic.
+
+## Final status (Step 8)
+
+Date: 2026-12-07. Status: **COMPLETE**. All acceptance criteria A1-A12 passed;
+no new Step 8 defect was found.
+
+### Repository state reconciled
+
+The Step 1 note above is historical: when this audit was written, the directory
+was not a Git repository. Git is now initialized. The code milestone verified
+here is branch `master`, HEAD `34d8a9e` (`fix: attribute reflected values to the
+parameter using crawled responses`). The documentation-only Step 8 change is
+committed after this verification as `docs: M3.8 final status`; no history was
+rewritten and nothing was pushed.
+
+### Tooling
+
+`jq` 1.8.2 and Go 1.27.3 are installed. `staticcheck`, `golangci-lint`, and
+`govulncheck` are **not installed**, so none of them was run.
+
+### Commands run at `34d8a9e`
+
+| Command | Result |
+| --- | --- |
+| `gofmt -l .` | PASS, no output |
+| `go vet ./...` | PASS, exit 0 |
+| `go test -count=1 ./...` | PASS, exit 0; every test package `ok` |
+| `go test -race -count=1 ./...` | PASS, exit 0; every test package `ok` |
+| `go build -trimpath -o endeye ./cmd/endeye` | PASS, exit 0 |
+| `./endeye --help` | PASS, exit 0 |
+| `./endeye --version` | PASS, `0.1.0-dev` |
+
+The full output is in the Step 8 report. The baseline in this audit also passed
+the same commands, so there are no new failures versus baseline. The missing
+optional analyzers are unchanged from the baseline.
+
+### Local fixture verification
+
+The binary was run only against a throwaway loopback Python fixture under
+`/tmp/opencode/m38-step8/fixture` with an explicit `lab_mode: true`,
+`allow_active: false` scope. Four outputs were produced: terminal `--no-color`,
+`-O results.json`, `-O results.html`, and `-O results.txt`.
+
+- All four reports parsed or rendered: JSON `schema_version` is `1.0`,
+  `endpoint_inventory.format` is `1`, and `jq '.endpoint_inventory.summary'`
+  succeeds.
+- Inventory counters agree across terminal, JSON, HTML, and TXT:
+  endpoints 14, pages 3, forms 1, JS-derived 8, client routes 1, WebSockets 1,
+  partial routes 1, query parameter names 3, leads 19, external references 2,
+  vendor skipped 0, static assets not listed 0, unattached findings 1.
+- `grep -c $'\x1b'` and `grep -c SECRET` returned `0` for the terminal output
+  and all three reports.
+- Report files were created with mode `0600`.
+- The with-JS and without-JS request logs each contain exactly four requests:
+  `GET /site-with/`, `GET /site-with/page`, `GET /site-with/search`,
+  `GET /site-with/app.js`; and `GET /site-without/`,
+  `GET /site-without/page`, `GET /site-without/search`,
+  `GET /site-without/app.js`. No `/api/...`, WebSocket, inferred, or external
+  path was requested. Only `GET` was observed.
+- Exit code `1` is the documented findings policy (the fixture has
+  medium/medium XSS findings), not a runtime failure.
+
+### Acceptance criteria
+
+| ID | Result | Evidence |
+| --- | --- | --- |
+| A1 | PASS | Root cause is recorded above in F1-F3: analysis retained only counts, the registry had one `Source` and no source list, and reports had no inventory. The fix retains `Result.InferredEndpoints`, unions `Endpoint.Sources`, builds the endpoint view, and renders it in every sink. `TestEndpointIntelligenceSection` and `TestEndpointInventoryReportsEndToEnd` pass. |
+| A2 | PASS | Fixture output shows values with source file/line and honest provenance, for example `src js:fetch:.../app.js:4`, `GET (default)`, `?`, and `src inline:.../:1`. `TestExtractCallsByKindAndProvenance`, `TestMethodProvenanceObjectCallers`, `TestFetchMethodProvenanceGaps`, and `TestBuildEndpointViewAdditiveReportFields` pass. |
+| A3 | PASS | HTML links/forms: `TestExtractLinksFormsAndParameters`; fetch/XHR/axios/jQuery/Angular: `TestExtractCallsByKindAndProvenance`; templates: `TestExtractCallsTemplateAndBaseResolution`; client routes/hash routes: `TestExtractCallsTemplateHashAndRouter`; vendor behavior: `TestExtractCallsVendorSkipsRoutesButKeepsDOM`. All passed. |
+| A4 | PASS | `TestRegistryInferredDedupAndSources` deduplicates the same inferred endpoint into one entry with two deterministically ordered sources. `TestRegistryObservedAndInferredPromotion` merges HTML and JS sources in either arrival order. `TestBuildEndpointViewAdditiveReportFields` checks full `SourceRefs` with type, file, and line. All passed. |
+| A5 | PASS | `TestLeadHasNoFindingFields` requires a four-field `Lead` with no status, severity, confidence, or validated field. `TestEndpointIntelligenceSection` asserts that leads do not change the `Findings` count or the exit code between the route-bearing and route-free fixtures. Both passed. |
+| A6 | PASS | `TestBuildEndpointViewCountsAndCorrelation` verifies findings attach only to observed rows with the same method and normalized URL, client routes and inferred patterns receive none, and script files are not endpoints. The fixture independently reports `Unattached findings: 1` for the DOM finding on `app.js`. `TestBuildEndpointViewAdditiveReportFields` also asserts that a client route has no finding references. No sink-to-route co-occurrence join exists; `attachFindings` keys only on method plus normalized URL. |
+| A7 | PASS | `TestWriteEndpointSectionGolden`, `TestWriteEndpointSectionRowCap`, `TestWriteEndpointSectionNoESC`, `TestWriteEndpointSectionSanitizesHostileText`, and `TestBuildEndpointViewSummaryMatchesLists` pass. Fixture counts match the registry/view and agree across terminal, JSON, HTML, and TXT. |
+| A8 | PASS | `TestJSONReportEndpointInventory`, `TestJSONReportEndpointInventoryOldConsumer`, `TestHTMLReportEndpointInventoryEscapesHostileValues`, `TestTXTReportEndpointInventoryGolden`, and `TestEndpointInventoryReportsEndToEnd` pass. The fixture JSON parses with `jq`; schema stays `1.0`, inventory format is `1`, and no report contains ANSI or `SECRET`. |
+| A9 | PASS | `TestEndpointIntelligenceSection` and `TestEndpointInventoryReportsEndToEnd` assert unchanged request logs across terminal/JSON/HTML/TXT and across route-bearing/route-free fixtures. The pasted Step 8 logs show four GET requests per run, with no inferred, API, WebSocket, or external request. |
+| A10 | PASS | SSRF: `TestHardRuleSSRFBlocksInternalAddresses`, `TestClientDialTimeSSRF`; scope: `TestClientScopeAndUserAgent`, `TestClientDoesNotFetchOutOfScopeRedirect`, `TestCrawlerSkipsOutOfScopeLinks`; budgets: `TestCrawlerMaxPagesAndDepth`, `TestCrawlerBoundedDiscovery`; limiter invocation: `TestClientRedirectPolicy` (two waits for initial plus redirect hop); auth isolation: `TestClientCookieJarsAreIsolated`, `TestSessionIsolation`; redaction: `TestURLOriginDiscardsSensitiveParts`, `TestReportInventoriesDoNotLeakSecrets`, `TestCanaryValuesNeverAppearUnmaskedInAnySink`; atomic private writes: `TestReportWritersUseAtomic0600Files`. All passed. |
+| A11 | PASS | D1: `TestAnalyzeGetFormStateIndicatorsUseFieldVerbsOnly`, `TestAnalyzeStateChangingMethodIndicatorsUsePathSegments`; D2: `TestAnalyzeDOMCapsMinifiedAndVendorFindings`, `TestAnalyzeMarksMinifiedFiles`; D3: `TestAnalyzeDOMScriptLocations`; D4: `TestAnalyzeRCDATAReflection`. Step 7c reflection attribution is complete and committed as `34d8a9e`; `TestAnalyzeReflectionAttribution` passes and uses only crawled `Observations`. |
+| A12 | PASS | `gofmt`, `go vet`, normal tests, race tests, build, help, and version all passed at `34d8a9e`. The baseline in this audit passed the same commands; no new failures. `staticcheck`, `golangci-lint`, and `govulncheck` remain not installed. |
+
+### Defects found
+
+No new defect was found in Step 8. The Step 7 defects D1 (CSRF indicators),
+D2 (minified/vendor DOM), D3 (inline locations), and D4 (RCDATA title) are
+resolved with the regression tests named in A11. Step 7c reflection attribution
+was completed and is committed.
+
+### Untracked files
+
+At Step 8 start and after the code milestone, `git status --short` printed no
+untracked files. The handoff's `test.txt` and `result.txt` were not present in
+this workspace at Step 8 start; this step did not delete or commit them. The only
+Step 8 change is this documentation update.

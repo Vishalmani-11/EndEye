@@ -1,9 +1,85 @@
 # Progress
 
-## M3.8 - audit in progress
+## M3.8 - endpoint intelligence (complete)
 
-Step 1 truth-up for the endpoint-intelligence milestone is recorded in
-`docs/M38_AUDIT.md`. No implementation code has changed yet.
+Date: 2026-12-07. Code milestone HEAD: `34d8a9e`; the documentation update is
+committed as `docs: M3.8 final status`. All acceptance criteria A1-A12 passed;
+the full evidence is in `docs/M38_AUDIT.md` under "Final status".
+
+Completed:
+
+- Extended static JavaScript analysis to retain calls, routes, methods,
+  source file/line, and method provenance (`observed`, `default`, `unknown`)
+  instead of counts only. It covers fetch, XHR, axios, jQuery, Angular-style
+  HTTP calls, templates, hash/client routes, WebSockets, EventSource, vendor
+  skipping, and bounded input.
+- Added additive endpoint fields (`Kind`, `Pattern`, `MethodProvenance`,
+  `Inferred`, `Partial`, `Sources`) and a deterministic inferred-endpoint
+  registry. Sources are unioned and sorted; observed endpoints promote matching
+  inferred entries; patterns stay raw; unknown methods stay unknown. Inferred
+  entries never enter the crawl frontier and are never requested.
+- Added the attack-surface lead classifier for XSS, input-handling, redirect,
+  SSRF, access-control, CSRF, upload, and authentication leads. Leads are not
+  findings, carry no status/severity/confidence, and do not affect the findings
+  count or exit code.
+- Added the endpoint view and `ENDPOINT INTELLIGENCE` terminal section with
+  stable ordering, row caps, scope/redaction-safe display, and finding
+  correlation only for observed rows with the same method and normalized URL.
+  Script files are not endpoints; DOM findings on scripts stay unattached.
+- Added the endpoint inventory to JSON (`endpoint_inventory`, format 1;
+  `schema_version` remains `1.0`), HTML (`Endpoint inventory`), and TXT
+  (`ENDPOINT INVENTORY`). All writers reuse the existing atomic `0600` path and
+  emit no ANSI.
+- Resolved D1 CSRF state indicators (field verbs for GET forms, action path
+  segments only for state-changing methods), D2 minified/vendor DOM cap, D3
+  inline script locations, and D4 RCDATA title/textarea wording.
+- Completed Step 7c reflection attribution: a reflected value is attributed
+  only when an already-crawled comparison response supports it. No request is
+  added; unattributed reflections use separate lower-confidence scoring rows.
+- Added unit, integration, golden, redaction, and request-log regression tests
+  for the above. All network tests use local `httptest` fixtures.
+
+Acceptance:
+
+| ID | Result | Evidence |
+| --- | --- | --- |
+| A1 | PASS | Root cause documented in `docs/M38_AUDIT.md` F1-F3 and fixed by retained inferred endpoints, source union, the endpoint view, and all three report writers. `TestEndpointIntelligenceSection`, `TestEndpointInventoryReportsEndToEnd`. |
+| A2 | PASS | Values, source file/line, and provenance are shown (`js:fetch:...:4`, `GET (default)`, `?`). `TestExtractCallsByKindAndProvenance`, `TestMethodProvenanceObjectCallers`, `TestBuildEndpointViewAdditiveReportFields`. |
+| A3 | PASS | `TestExtractLinksFormsAndParameters`, `TestExtractCallsByKindAndProvenance`, `TestExtractCallsTemplateAndBaseResolution`, `TestExtractCallsTemplateHashAndRouter`, `TestExtractCallsVendorSkipsRoutesButKeepsDOM`. |
+| A4 | PASS | `TestRegistryInferredDedupAndSources`, `TestRegistryObservedAndInferredPromotion`, `TestBuildEndpointViewAdditiveReportFields`. |
+| A5 | PASS | `TestLeadHasNoFindingFields`; `TestEndpointIntelligenceSection` proves the same findings count and exit code with and without inferred leads. |
+| A6 | PASS | `TestBuildEndpointViewCountsAndCorrelation`; fixture `Unattached findings: 1` (DOM finding on `app.js`). No sink-to-route co-occurrence join. |
+| A7 | PASS | `TestWriteEndpointSectionGolden`, `TestWriteEndpointSectionRowCap`, `TestWriteEndpointSectionNoESC`, `TestWriteEndpointSectionSanitizesHostileText`, `TestBuildEndpointViewSummaryMatchesLists`; fixture counters agree across terminal/JSON/HTML/TXT. |
+| A8 | PASS | `TestJSONReportEndpointInventory`, `TestJSONReportEndpointInventoryOldConsumer`, `TestHTMLReportEndpointInventoryEscapesHostileValues`, `TestTXTReportEndpointInventoryGolden`, `TestEndpointInventoryReportsEndToEnd`; fixture JSON parses and all outputs have zero ANSI/`SECRET`. |
+| A9 | PASS | `TestEndpointIntelligenceSection`, `TestEndpointInventoryReportsEndToEnd`; Step 8 with/without-JS logs contain only four GET requests each and no inferred/API/WebSocket/external path. |
+| A10 | PASS | SSRF/scope/budget/limiter/auth-isolation/redaction/atomic tests listed in `docs/M38_AUDIT.md` A10; all passed. |
+| A11 | PASS | D1-D4 regression tests named in `docs/M38_AUDIT.md` A11; Step 7c done and `TestAnalyzeReflectionAttribution` passes. |
+| A12 | PASS | `gofmt`, `go vet`, normal tests, race tests, build, help, and version passed at `34d8a9e`; baseline had the same passes. |
+
+Known limitations:
+
+- Static extraction cannot see URLs built at runtime, aliases/wrappers, or
+  dynamically loaded chunks. Route extraction is intentionally conservative;
+  unresolved values appear as `?` or partial routes rather than invented paths.
+- Host-only external URLs are counted as external references, not endpoints;
+  their paths and query values are not retained.
+- `JSDerived` counts observed endpoints that also have a JS source plus inferred
+  API calls and API strings. Client routes and WebSockets have separate
+  counters and are not included in `JSDerived`.
+- Upload and authentication leads are marker-based (`upload`/`auth` classes and
+  field names). They do not establish upload handling, authentication behavior,
+  or exploitability.
+- A GET form is not state-changing because of its host, path, or query string.
+  Only qualifying field verbs are used for GET forms; path-only GET indicators
+  are no longer flagged (D1).
+- Inference remains passive. No JavaScript is executed, no inferred endpoint is
+  requested, no form is submitted, and no payload is sent.
+
+Defects found:
+
+- No new Step 8 defect. D1 (CSRF indicators), D2 (minified/vendor DOM), D3
+  (inline locations), and D4 (RCDATA title) are resolved. Step 7c reflection
+  attribution is complete.
 
 ## Milestone 4 - complete
 
@@ -256,8 +332,9 @@ ok  	endeye/tests/integration	1.909s
 neither was run.
 
 Note: the test block above predates the report writers. `internal/reporting`
-now has tests and is no longer a `[no test files]` package; current results are
-recorded in `docs/M38_AUDIT.md` and later step reports.
+now has tests and is no longer a `[no test files]` package. The current M3.8
+verification supersedes this block; see the M3.8 section above and the Final
+status section in `docs/M38_AUDIT.md`.
 
 Fuzz runs (all new and existing targets):
 
@@ -324,10 +401,9 @@ CLI smoke tests with a local Python `http.server` fixture confirmed:
   IDOR comparisons all require human review or a later active milestone.
 - **No active exploit payloads or state-changing requests.** `--active` enables
   only the controlled IDOR comparison, and only behind the complete gate.
-- **Reports are JSON or HTML only.** `-O`/`--output` writes a JSON or HTML
-  report after a real crawl; the CLI rejects `.txt`. `internal/reporting` also
-  exposes a TXT writer as a package API. Reports are written atomically with
-  `0600` permissions.
+- **Reports are JSON, HTML, or TXT.** `-O`/`--output` selects the format from
+  the extension after a real crawl. All three include the endpoint inventory
+  when one is supplied, and are written atomically with `0600` permissions.
 - **IDOR is manifest-only.** EndEye never discovers, guesses, increments, or
   enumerates resource IDs. The operator must list every authorized resource.
 - **IDOR remains suspected.** HTTP 200, identical pages, and distinct bodies
@@ -381,22 +457,10 @@ CLI smoke tests with a local Python `http.server` fixture confirmed:
 - **Config paths are relative to the process working directory**, not the
   config file's directory.
 
-## Next steps
+## Next milestones
 
-Milestone 5:
-
-- Add controlled active validation only where a later milestone explicitly
-  authorizes it; keep payloads, form submission, and state changes out of the
-  M4 IDOR path.
-- Preserve the passive analyzer and offline-analysis boundaries.
-- Keep identity isolation, scope checks, and centralized redaction mandatory
-  for any future authenticated check.
-- Continue using `httptest` only, with no real-internet tests and no sleeps.
-
-Milestone 6:
-
-- Extend the existing JSON/HTML report writers additively when a later
-  milestone requires new sections; they already reuse `internal/redact` and
-  write atomically with private permissions.
-- Keep resource IDs, credentials, cookies, PII, and response bodies out of
-  reports.
+- **M4:** identity and IDOR hardening.
+- **M5:** controlled active validation.
+- **M6:** correlation.
+- **M7:** reporting polish.
+- **M8:** release.

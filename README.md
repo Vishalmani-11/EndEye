@@ -4,18 +4,19 @@
 
 EndEye is a CLI web-security reconnaissance and vulnerability-assessment tool
 for **authorized** penetration tests, AppSec reviews, CTF labs, and research.
-It is being built in milestones. The current tree contains Milestones 1-4 plus
-M6 reporting: configuration, authorization/scope validation, core data
-contracts, a scope-enforcing HTTP transport, a bounded crawler with HTML/form
-discovery, strictly passive vulnerability analysis with static JavaScript
-inspection, a controlled two-identity IDOR comparison over an explicit resource
-manifest, and atomic JSON/HTML reports.
+It is being built in milestones. The current tree contains Milestones 1-4,
+M3.8 endpoint intelligence, and M6 reporting: configuration,
+authorization/scope validation, core data contracts, a scope-enforcing HTTP
+transport, a bounded crawler with HTML/form discovery, strictly passive
+vulnerability analysis with static JavaScript inspection and endpoint
+inventory, a controlled two-identity IDOR comparison over an explicit resource
+manifest, and atomic JSON/HTML/TXT reports.
 
 > **Milestone 4 is controlled comparison, not exploitation.** It does not
 > execute JavaScript, submit forms, send exploit payloads, guess credentials,
-> enumerate resource IDs, or perform state-changing requests. JSON/HTML reports
-> are opt-in via `-O`. The IDOR phase runs only after the complete active gate is
-> satisfied and only against resources explicitly listed by the operator. The
+> enumerate resource IDs, or perform state-changing requests. JSON/HTML/TXT
+> reports are opt-in via `-O`. The IDOR phase runs only after the complete active
+> gate is satisfied and only against resources explicitly listed by the operator. The
 > output below is real, not a simulated scan.
 
 ## Build and test
@@ -496,7 +497,7 @@ internal/analysis/   passive engine, deterministic deduplication, exit policy
 internal/modules/    xss, csrf, gdpr, pii, redirect, and passive iac analyzers
 internal/auth/       strict profiles, secret resolution, isolated sessions, auth state
 internal/idor/       resource manifest, comparison checker, classifications
-internal/reporting/  JSON/HTML writers with atomic, private output
+internal/reporting/  JSON/HTML/TXT writers with atomic, private output
 internal/storage/    reserved package (later)
 configs/             illustrative configs, auth profiles, and resource manifest
 docs/                architecture and progress notes
@@ -539,11 +540,14 @@ tests/integration/   CLI integration tests (httptest only, no real internet)
   crawler, HTML/form extraction, endpoint deduplication. **Complete.**
 - M3: static JavaScript analysis, passive module analyzers, PII masking,
   deterministic findings, exit-code policy. **Complete.**
+- M3.8: endpoint intelligence: retained JS calls/routes, inferred endpoint
+  registry, investigation leads, terminal inventory, JSON/HTML/TXT inventory.
+  **Complete.**
 - M4: strict auth profiles, isolated identity sessions, authentication-state
   classification, explicit resource manifests, controlled IDOR comparison.
   **Complete.**
 - M5: controlled active validation and lab fixtures.
-- M6: JSON/HTML reports, terminal polish, README examples from full runs,
+- M6: JSON/HTML/TXT reports, terminal polish, README examples from full runs,
   Linux builds, full test run. **Complete.**
 
 Only use EndEye against systems you are explicitly authorized to test.
