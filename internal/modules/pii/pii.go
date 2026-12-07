@@ -1,5 +1,7 @@
 // Package pii implements EndEye's conservative passive PII detector. Raw
-// values are never retained in findings, logs, or terminal output.
+// values are never retained in findings, reports, logs, or default terminal
+// output. The explicit --show-pii terminal display re-detects a matched value
+// on demand and prints it once; it is never persisted.
 package pii
 
 import (

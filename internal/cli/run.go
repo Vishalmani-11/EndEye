@@ -19,6 +19,7 @@ import (
 	"endeye/internal/endpoint"
 	"endeye/internal/findings"
 	"endeye/internal/modules"
+	"endeye/internal/observation"
 	"endeye/internal/scope"
 	"endeye/internal/terminal"
 )
@@ -31,6 +32,10 @@ const (
 	ExitRuntime     = 3
 	ExitInterrupted = 130
 )
+
+// showPIIWarning is printed exactly once per scan, before any request, when
+// the operator explicitly opts in to unmasked PII on the terminal.
+const showPIIWarning = "WARNING: --show-pii is enabled. Unmasked personal data will be printed to your terminal. Ensure this is authorized and handle the output according to any applicable data-handling or bug bounty policy."
 
 // CrawlResult is the bounded crawl handoff to passive analysis. It carries
 // counters only; observations, scripts, and endpoints stay inside the real
@@ -82,6 +87,13 @@ type scanOutcome struct {
 	// view is built once after analysis and shared by the terminal and every
 	// report, so inventory counters can never disagree between sinks.
 	view analysis.EndpointView
+	// showPII is the explicit --show-pii terminal display opt-in. Reports never
+	// consume it.
+	showPII bool
+	// observations are the already-fetched response bodies used to re-detect a
+	// PII value on demand for the terminal --show-pii display. They are attached
+	// only when the flag is enabled and are never written to a report.
+	observations []observation.Response
 }
 
 // Run is the package-level entry point used by cmd/endeye.
@@ -166,6 +178,9 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 	if err := ctx.Err(); err != nil {
 		return r.contextFailure(err)
 	}
+	if inv.showPII {
+		fmt.Fprintln(r.Stderr, showPIIWarning)
+	}
 	r.printBanner(cfg, inv.quiet)
 
 	outcome := scanOutcome{
@@ -173,6 +188,7 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 		modules: config.StringList(cfg.Vulnerabilities),
 		colors:  terminal.NewColorMapForMode(r.findingColorMode(cfg)),
 		width:   bannerWidth(bannerEnv(r.LookupEnv)("COLUMNS")),
+		showPII: inv.showPII,
 	}
 	if r.Crawl != nil {
 		crawlResult, crawlErr := r.Crawl(ctx, cfg, manager)
@@ -182,7 +198,7 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 		outcome.crawl = crawlResult
 		outcome.result = analysis.Result{Endpoints: crawlResult.Endpoints}
 	} else {
-		crawlResult, analysisResult, snapshot, scanErr := r.realScan(ctx, cfg, manager)
+		crawlResult, analysisResult, snapshot, observations, scanErr := r.realScan(ctx, cfg, manager)
 		if scanErr != nil {
 			return r.runtimeFailure(ctx, scanErr)
 		}
@@ -190,6 +206,9 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 		outcome.result = analysisResult
 		outcome.snapshot = snapshot
 		outcome.realCrawl = true
+		if inv.showPII {
+			outcome.observations = observations
+		}
 		if r.RealScan != nil {
 			r.RealScan(crawlResult, analysisResult, snapshot)
 		}
@@ -224,10 +243,10 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 // realScan is the production path: resolve scope already happened, build the
 // single scope-enforcing transport, crawl real responses, then run only the
 // selected registered modules over the crawler's existing observations.
-func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope.Manager) (CrawlResult, analysis.Result, endpoint.Snapshot, error) {
+func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope.Manager) (CrawlResult, analysis.Result, endpoint.Snapshot, []observation.Response, error) {
 	proxy, err := parseProxy(cfg.Proxy)
 	if err != nil {
-		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	userAgent := "EndEye/" + r.Version
 	if r.Version == "" {
@@ -243,7 +262,7 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 		Limiter:       rate.NewLimiter(rate.Limit(cfg.Rate), 1),
 	})
 	if err != nil {
-		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	defer client.CloseIdleConnections()
 
@@ -256,11 +275,11 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 		UserAgent: userAgent,
 	}, client, manager, registry)
 	if err != nil {
-		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	crawlResult, err := crawlerClient.Run(ctx, cfg.Target)
 	if err != nil {
-		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	snapshot := registry.Snapshot()
 
@@ -270,15 +289,15 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 		registerModules = r.Modules
 	}
 	if err := registerModules(registryModules); err != nil {
-		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	selected, err := registryModules.Select(config.StringList(cfg.Vulnerabilities))
 	if err != nil {
-		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	engine, err := analysis.New(selected, core.SystemClock{})
 	if err != nil {
-		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	analysisResult, err := engine.Analyze(ctx, core.ScanInput{
 		Target:       cfg.Target,
@@ -290,13 +309,13 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 		Clock:        core.SystemClock{},
 	})
 	if err != nil {
-		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	// Registration happens after crawling and analysis: inferred endpoints can
 	// never enter the frontier or an analyzer's input, and are never requested.
 	for _, inferred := range analysisResult.InferredEndpoints {
 		if err := registry.Add(inferred); err != nil {
-			return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, err
+			return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 		}
 	}
 	snapshot = registry.Snapshot()
@@ -309,7 +328,7 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 		ScriptErrors:  crawlResult.ScriptErrors,
 		Truncated:     crawlResult.Truncated,
 		ScriptsCapped: crawlResult.ScriptsCapped,
-	}, analysisResult, snapshot, nil
+	}, analysisResult, snapshot, crawlResult.Observations, nil
 }
 
 func buildScope(cfg config.Config) (*scope.Manager, error) {

@@ -15,6 +15,8 @@ import (
 	"endeye/internal/core"
 	"endeye/internal/endpoint"
 	"endeye/internal/findings"
+	"endeye/internal/modules/pii"
+	"endeye/internal/observation"
 	"endeye/internal/redact"
 	"endeye/internal/reporting"
 	"endeye/internal/terminal"
@@ -74,7 +76,11 @@ func writeSummary(w io.Writer, o scanOutcome) error {
 		b.WriteString("FINDING SUMMARY\n")
 		b.WriteString("---------------\n")
 		for _, finding := range redactFindingURLs(o.findings) {
-			writeFinding(&b, finding, o.colors)
+			fullPII := ""
+			if o.showPII && finding.Module == "pii" {
+				fullPII = piiUnmaskedValue(finding, o.observations)
+			}
+			writeFindingWithPII(&b, finding, o.colors, fullPII)
 		}
 	}
 
@@ -87,6 +93,13 @@ func writeSummary(w io.Writer, o scanOutcome) error {
 }
 
 func writeFinding(b *bytes.Buffer, finding findings.Finding, colors terminal.ColorMap) {
+	writeFindingWithPII(b, finding, colors, "")
+}
+
+// writeFindingWithPII renders a finding. fullPII is non-empty only when the
+// operator enabled --show-pii; it is printed once here and never stored in the
+// finding, a report, or a log.
+func writeFindingWithPII(b *bytes.Buffer, finding findings.Finding, colors terminal.ColorMap, fullPII string) {
 	// Title, parameter names, and evidence can contain target-controlled text.
 	// Sanitize every displayed field so control characters cannot forge
 	// terminal lines or inject ANSI sequences.
@@ -139,9 +152,68 @@ func writeFinding(b *bytes.Buffer, finding findings.Finding, colors terminal.Col
 			fmt.Fprintf(b, "    Detail[%s]: %s\n", text(key), text(value))
 		}
 	}
+	// The masked Detail[sample] above is always kept for consistency with
+	// reports. This extra line is the only place an unmasked PII value is
+	// printed, and only when the operator explicitly enabled --show-pii.
+	if fullPII != "" {
+		fmt.Fprintf(b, "    Detail[unmasked_value]: %s\n", text(fullPII))
+	}
 	if finding.Remediation != "" {
 		fmt.Fprintf(b, "    Remediation: %s\n", text(finding.Remediation))
 	}
+}
+
+// piiUnmaskedValue re-detects the raw value for a PII finding from an
+// already-fetched observation. It is called only for the explicit --show-pii
+// terminal path. The value is returned to the caller, printed once, and never
+// retained in the finding or any report.
+func piiUnmaskedValue(finding findings.Finding, observations []observation.Response) string {
+	if finding.Module != "pii" || len(observations) == 0 {
+		return ""
+	}
+	details := finding.Evidence.Details
+	sample := details["sample"]
+	if sample == "" {
+		return ""
+	}
+	category := pii.Category(details["category"])
+	context := details["context"]
+	line := locationLine(finding.Evidence.Location)
+	for _, obs := range observations {
+		if findings.SafeURL(obs.URL) != finding.URL {
+			continue
+		}
+		for _, unmasked := range pii.UnmaskedMatches(obs.Body, obs.URL) {
+			match := unmasked.Match
+			if match.Category != category || match.Sample != sample || match.Context != context {
+				continue
+			}
+			if line > 0 && match.Line != line {
+				continue
+			}
+			value := strings.TrimSpace(unmasked.Value)
+			if value == "" {
+				continue
+			}
+			return value
+		}
+	}
+	return ""
+}
+
+// locationLine extracts the trailing line number from a PII evidence location
+// such as "response body at https://example.test/:3". It returns 0 when the
+// location has no usable line suffix.
+func locationLine(location string) int {
+	idx := strings.LastIndex(location, ":")
+	if idx < 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(location[idx+1:])
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
 }
 
 func analysisStatusLine(o scanOutcome) string {

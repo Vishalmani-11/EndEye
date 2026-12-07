@@ -196,6 +196,7 @@ tokenization at 200,000 tokens. No JavaScript engine or AST dependency is used.
 | `--proxy` | HTTP(S) proxy URL; credentials are rejected |
 | `--no-color` | Disable ANSI color output |
 | `--quiet` | Suppress the startup banner |
+| `--show-pii` | Print the full matched PII value in terminal output only; reports and logs remain masked |
 | `--max-pages` | Crawl limit, 1-100000 (default 500) |
 | `--log-level` | `debug`, `info`, `warn`, or `error` |
 | `--config` | JSON config file (also `ENDEYE_CONFIG`) |
@@ -214,6 +215,14 @@ Finding status, severity, and confidence labels use the same color policy
 against stdout: they are ANSI-colored only when stdout is a TTY and color is
 enabled. Redirected or piped results, `--no-color`, and `NO_COLOR` stay plain.
 JSON, HTML, and TXT reports never contain terminal color sequences.
+
+`--show-pii` is off by default. When enabled, the run prints a one-time
+warning banner before the scan starts and adds a terminal-only
+`Detail[unmasked_value]` line to PII findings, alongside the existing masked
+`Detail[sample]` field.
+The value is re-detected from the already-fetched response body at print time;
+it is never logged, stored in a finding, or written to a report. JSON, HTML,
+and TXT reports remain masked under every combination of flags.
 
 Reports from a real scan also include the endpoint inventory: the same counters
 as the terminal section, full endpoint and source values (query values removed),
@@ -468,8 +477,10 @@ cookies, PII, or full response bodies. No IDOR result is marked `validated`.
   analysis engine strips the HTTP client and auth sessions before invoking a
   module, so analyzers cannot fetch more data or reuse credentials.
 - Raw PII is masked at detection and is never retained in findings, evidence,
-  logs, terminal output, or errors. Finding URLs drop query and fragment
-  values; parameter names are recorded separately.
+  logs, or errors. The explicit `--show-pii` opt-in re-detects the matched
+  value from the already-fetched body and prints it once to the terminal;
+  reports and logs remain masked. Finding URLs drop query and fragment values;
+  parameter names are recorded separately.
 - Findings are deduplicated by deterministic ID. The engine merges repeated
   evidence and chooses the strongest status/severity/confidence.
 - A finding cannot be `validated` without recorded evidence, and the passive

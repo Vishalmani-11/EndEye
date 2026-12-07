@@ -15,8 +15,9 @@ var errUnexpectedArguments = errors.New("unexpected positional arguments")
 
 // invocation is the structured, changed-flag-aware command-line layer.
 type invocation struct {
-	flags config.Flags
-	quiet bool
+	flags   config.Flags
+	quiet   bool
+	showPII bool
 }
 
 // parseInvocation builds the Cobra command, applies the legacy -vul shim, and
@@ -35,6 +36,7 @@ func (r *Runner) parseInvocation(ctx context.Context, args []string) (inv invoca
 		rateValue                                 float64
 		passive, active                           bool
 		includeSubdomains, noColor, quiet         bool
+		showPII                                   bool
 	)
 
 	cmd := &cobra.Command{
@@ -89,7 +91,8 @@ func (r *Runner) parseInvocation(ctx context.Context, args []string) (inv invoca
 					LogLevel:          logLevelValue,
 					Changed:           changed,
 				},
-				quiet: quiet,
+				quiet:   quiet,
+				showPII: showPII,
 			}
 			executed = true
 			return nil
@@ -122,6 +125,7 @@ func (r *Runner) parseInvocation(ctx context.Context, args []string) (inv invoca
 	flags.StringVar(&proxyValue, "proxy", "", "HTTP(S) proxy URL without credentials")
 	flags.BoolVar(&noColor, "no-color", false, "disable ANSI color output")
 	flags.BoolVar(&quiet, "quiet", false, "suppress the startup banner")
+	flags.BoolVar(&showPII, "show-pii", false, "print unmasked PII in terminal output only; reports remain masked")
 	flags.IntVar(&maxPages, "max-pages", 0, "crawl page limit (default 500)")
 	flags.StringVar(&logLevelValue, "log-level", "", "log level: debug, info, warn, or error")
 	flags.StringVar(&configValue, "config", "", "JSON config file (also ENDEYE_CONFIG)")

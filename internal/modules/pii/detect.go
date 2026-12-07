@@ -68,6 +68,15 @@ type byteRange struct {
 	end   int
 }
 
+// UnmaskedMatch pairs a reportable match with the raw value behind its masked
+// Sample. It exists only for the explicit terminal --show-pii path. Callers
+// must never log, report, persist, or retain Value beyond the single terminal
+// print that the operator requested.
+type UnmaskedMatch struct {
+	Match Match
+	Value string
+}
+
 // Detect scans a response body for conservative PII patterns. It returns only
 // reportable matches with masked samples and aggregate counts.
 func Detect(body []byte) []Match {
@@ -84,11 +93,33 @@ func Detect(body []byte) []Match {
 
 // AnalyzeBody scans a response body and returns both reportable matches and
 // suppressed facts. pageURL is used only to recognize public contact pages; it
-// is never stored in a match.
+// is never stored in a match. Raw values are discarded.
 func AnalyzeBody(body []byte, pageURL string) []Match {
+	matches, _ := analyzeBody(body, pageURL)
+	return matches
+}
+
+// UnmaskedMatches returns only reportable matches together with the raw first
+// value behind each masked Sample. Suppressed matches are omitted, so public
+// contact addresses and other suppressed facts can never be displayed in full.
+// It re-runs the same deterministic detection over an already-fetched body; it
+// performs no I/O and retains nothing.
+func UnmaskedMatches(body []byte, pageURL string) []UnmaskedMatch {
+	matches, values := analyzeBody(body, pageURL)
+	out := make([]UnmaskedMatch, 0, len(matches))
+	for i, match := range matches {
+		if match.Suppressed || i >= len(values) {
+			continue
+		}
+		out = append(out, UnmaskedMatch{Match: match, Value: values[i]})
+	}
+	return out
+}
+
+func analyzeBody(body []byte, pageURL string) ([]Match, []string) {
 	text := string(body)
 	if text == "" {
-		return nil
+		return nil, nil
 	}
 	scriptRanges := scriptStyleRanges(body)
 	identifierRanges := identifierLikeRanges(text)
@@ -177,7 +208,7 @@ func AnalyzeBody(body []byte, pageURL string) []Match {
 	return aggregate(candidates, text)
 }
 
-func aggregate(candidates []candidate, text string) []Match {
+func aggregate(candidates []candidate, text string) ([]Match, []string) {
 	type key struct {
 		category Category
 		context  string
@@ -206,6 +237,7 @@ func aggregate(candidates []candidate, text string) []Match {
 		return keys[i].context < keys[j].context
 	})
 	out := make([]Match, 0, len(keys))
+	values := make([]string, 0, len(keys))
 	for _, k := range keys {
 		items := groups[k]
 		sort.Slice(items, func(i, j int) bool { return items[i].start < items[j].start })
@@ -220,8 +252,9 @@ func aggregate(candidates []candidate, text string) []Match {
 			Suppressed: k.suppress,
 			Reason:     k.reason,
 		})
+		values = append(values, first.value)
 	}
-	return out
+	return out, values
 }
 
 func highestConfidence(items []candidate) findings.Confidence {

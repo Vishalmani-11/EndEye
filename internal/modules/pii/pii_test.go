@@ -325,6 +325,42 @@ func TestAnalyzerDeterministic(t *testing.T) {
 	}
 }
 
+func TestUnmaskedMatchesExposeOnlyReportableValues(t *testing.T) {
+	body := []byte(`<html><body>Account alice@example.com card 4111 1111 1111 1111.</body></html>`)
+	masked := AnalyzeBody(body, "https://example.com/account")
+	if len(masked) != 2 {
+		t.Fatalf("masked matches = %+v, want email and card", masked)
+	}
+	for _, match := range masked {
+		if strings.Contains(match.Sample, "alice") || strings.Contains(match.Sample, "4111") {
+			t.Fatalf("masked match leaked a raw value: %+v", match)
+		}
+	}
+
+	unmasked := UnmaskedMatches(body, "https://example.com/account")
+	if len(unmasked) != 2 {
+		t.Fatalf("unmasked matches = %+v, want email and card", unmasked)
+	}
+	values := make(map[Category]string, len(unmasked))
+	for _, match := range unmasked {
+		values[match.Match.Category] = match.Value
+	}
+	if values[CategoryEmail] != "alice@example.com" {
+		t.Fatalf("email value = %q", values[CategoryEmail])
+	}
+	if values[CategoryCard] != "4111 1111 1111 1111" {
+		t.Fatalf("card value = %q", values[CategoryCard])
+	}
+
+	suppressed := UnmaskedMatches(
+		[]byte(`<html><body>Contact support@example.com for help.</body></html>`),
+		"https://example.com/contact",
+	)
+	if len(suppressed) != 0 {
+		t.Fatalf("suppressed public contact exposed unmasked: %+v", suppressed)
+	}
+}
+
 func contains(values []string, target string) bool {
 	for _, value := range values {
 		if value == target {
