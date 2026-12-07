@@ -361,6 +361,146 @@ func TestUnmaskedMatchesExposeOnlyReportableValues(t *testing.T) {
 	}
 }
 
+func TestEmailDoesNotCrossHTMLGaps(t *testing.T) {
+	// The copyright year and the real address are separated by tags,
+	// whitespace, and prose. The raw-byte matcher must never join them into a
+	// synthetic 2026@sensemeindia.com token.
+	body := []byte(`<html><body>` +
+		`<p>&copy; 2026 Company</p>` +
+		`<p>Contact us at <a href="mailto:contact@sensemeindia.com">contact@sensemeindia.com</a>.</p>` +
+		`</body></html>`)
+	matches := AnalyzeBody(body, "")
+	if len(matches) != 1 || matches[0].Category != CategoryEmail || !matches[0].Suppressed ||
+		matches[0].Reason != "public_contact" {
+		t.Fatalf("matches = %+v, want one suppressed public contact email", matches)
+	}
+	if strings.HasPrefix(matches[0].Sample, "2") {
+		t.Fatalf("copyright year leaked into the email sample: %+v", matches[0])
+	}
+	if unmasked := UnmaskedMatches(body, ""); len(unmasked) != 0 {
+		t.Fatalf("cross-gap email exposed unmasked: %+v", unmasked)
+	}
+}
+
+func TestEmailRejectsYearLikeToken(t *testing.T) {
+	// The exact reported symptom: a 2026@... token that is not the visible
+	// contact address. It appears as URL userinfo, not as a standalone email.
+	body := []byte(`<html><body>` +
+		`<p>&copy; 2026 Company</p>` +
+		`<p>Contact us at contact@sensemeindia.com.</p>` +
+		`<div>` + strings.Repeat("archive ", 40) + `</div>` +
+		`<p><a href="https://2026@sensemeindia.com/archive">archive</a></p>` +
+		`</body></html>`)
+	for _, match := range AnalyzeBody(body, "") {
+		if match.Category == CategoryEmail && match.Sample == "2***@s***.com" {
+			t.Fatalf("year-like URL userinfo reported as an email: %+v", match)
+		}
+	}
+	for _, match := range UnmaskedMatches(body, "") {
+		if match.Value == "2026@sensemeindia.com" {
+			t.Fatalf("year-like URL userinfo exposed unmasked: %+v", match)
+		}
+	}
+}
+
+func TestEmailTokenBoundaries(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"plain", `<p>alice@example.com</p>`, true},
+		{"prose punctuation", `<p>Email alice@example.com, thanks.</p>`, true},
+		{"mailto", `<p><a href="mailto:alice@example.com">mail</a></p>`, true},
+		{"trailing digit", `<p>alice@example.com2</p>`, false},
+		{"trailing identifier", `<p>alice@example.com_logo</p>`, false},
+		{"trailing path suffix", `<p>alice@example.com-foo</p>`, false},
+		{"prefixed unicode letter", `<p>éalice@example.com</p>`, false},
+		{"url userinfo", `<p>https://2026@sensemeindia.com/</p>`, false},
+		{"url userinfo with letters", `<p>https://alice@sensemeindia.com/</p>`, false},
+		{"url credentials", `<p>https://user:pass@sensemeindia.com/</p>`, false},
+		{"year local part", `<p>2026@sensemeindia.com</p>`, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var emails []Match
+			for _, match := range Detect([]byte(test.body)) {
+				if match.Category == CategoryEmail {
+					emails = append(emails, match)
+				}
+			}
+			if got := len(emails) == 1; got != test.want {
+				t.Fatalf("email detected = %v (%+v), want %v", got, emails, test.want)
+			}
+		})
+	}
+}
+
+func TestMaskMatchesDetectedValue(t *testing.T) {
+	values := []string{
+		"a@b.co",
+		"alice.smith+tag@mail.example.co.uk",
+		"averylonglocalpartwithlettersanddigits1234567890@example.com",
+		"x@sub.domain.example.com",
+	}
+	for _, value := range values {
+		t.Run(value, func(t *testing.T) {
+			body := []byte(`<html><body>Account ` + value + `.</body></html>`)
+			unmasked := UnmaskedMatches(body, "")
+			if len(unmasked) != 1 {
+				t.Fatalf("unmasked = %+v, want one email", unmasked)
+			}
+			match := unmasked[0]
+			if match.Value != value {
+				t.Fatalf("value = %q, want %q", match.Value, value)
+			}
+			if match.Match.Sample != mask(CategoryEmail, value) {
+				t.Fatalf("sample = %q, want mask(%q) = %q", match.Match.Sample, value, mask(CategoryEmail, value))
+			}
+			if strings.Contains(match.Match.Sample, value) {
+				t.Fatalf("sample leaked the detected value: %+v", match.Match)
+			}
+		})
+	}
+}
+
+func TestMultipleEmailsAreDetectedIndependently(t *testing.T) {
+	body := []byte(`<html><body>
+<p>alice@example.com</p>
+<p>bob.smith+tag@mail.example.co.uk</p>
+<p>carol@sub.example.org</p>
+</body></html>`)
+	wantSamples := map[string]string{
+		"alice@example.com":                "a***@e***.com",
+		"bob.smith+tag@mail.example.co.uk": "b***@m***.uk",
+		"carol@sub.example.org":            "c***@s***.org",
+	}
+	unmasked := UnmaskedMatches(body, "")
+	if len(unmasked) != len(wantSamples) {
+		t.Fatalf("unmasked = %+v, want %d independent emails", unmasked, len(wantSamples))
+	}
+	for _, match := range unmasked {
+		wantSample, ok := wantSamples[match.Value]
+		if !ok {
+			t.Fatalf("unexpected email value %q: %+v", match.Value, match)
+		}
+		if match.Match.Sample != wantSample || match.Match.Sample != mask(CategoryEmail, match.Value) {
+			t.Fatalf("email %q sample = %q, want %q", match.Value, match.Match.Sample, wantSample)
+		}
+		if match.Match.Count != 1 {
+			t.Fatalf("email %q count = %d, want 1", match.Value, match.Match.Count)
+		}
+	}
+
+	found, err := New().Analyze(context.Background(), piiInput("https://example.com/people", body, "text/html"))
+	if err != nil {
+		t.Fatalf("Analyze() error = %v", err)
+	}
+	if len(found) != len(wantSamples) {
+		t.Fatalf("findings = %+v, want %d independent email findings", found, len(wantSamples))
+	}
+}
+
 func contains(values []string, target string) bool {
 	for _, value := range values {
 		if value == target {

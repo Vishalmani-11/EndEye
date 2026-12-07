@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 
@@ -126,7 +128,7 @@ func analyzeBody(body []byte, pageURL string) ([]Match, []string) {
 	var candidates []candidate
 	for _, loc := range emailPattern.FindAllStringIndex(text, maxMatchesPerCategory) {
 		value := text[loc[0]:loc[1]]
-		if !validEmail(value) {
+		if !validEmail(value) || !validEmailToken(text, loc[0], loc[1]) {
 			continue
 		}
 		c := candidate{category: CategoryEmail, start: loc[0], end: loc[1], value: value, conf: findings.ConfidenceHigh}
@@ -214,10 +216,19 @@ func aggregate(candidates []candidate, text string) ([]Match, []string) {
 		context  string
 		suppress bool
 		reason   string
+		value    string
 	}
 	groups := make(map[key][]candidate)
 	for _, c := range candidates {
-		k := key{category: c.category, context: c.context, suppress: c.suppress, reason: c.reason}
+		// Keep distinct email addresses separate so a finding's masked
+		// sample and the raw value exposed by --show-pii always come from
+		// the same literal candidate. Repeated occurrences of the same
+		// address still aggregate into one match.
+		identity := ""
+		if c.category == CategoryEmail {
+			identity = strings.ToLower(c.value)
+		}
+		k := key{category: c.category, context: c.context, suppress: c.suppress, reason: c.reason, value: identity}
 		groups[k] = append(groups[k], c)
 	}
 	keys := make([]key, 0, len(groups))
@@ -234,7 +245,10 @@ func aggregate(candidates []candidate, text string) ([]Match, []string) {
 		if keys[i].reason != keys[j].reason {
 			return keys[i].reason < keys[j].reason
 		}
-		return keys[i].context < keys[j].context
+		if keys[i].context != keys[j].context {
+			return keys[i].context < keys[j].context
+		}
+		return keys[i].value < keys[j].value
 	})
 	out := make([]Match, 0, len(keys))
 	values := make([]string, 0, len(keys))
@@ -381,6 +395,20 @@ func validEmail(value string) bool {
 	if len(local) == 0 || len(local) > 64 || strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
 		return false
 	}
+	// A numeric-only local part is far more likely to be a year, version, or
+	// identifier than a personal email address. Requiring at least one ASCII
+	// letter keeps year-like tokens such as 2026@example.com out of findings.
+	hasLetter := false
+	for i := 0; i < len(local); i++ {
+		c := local[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			hasLetter = true
+			break
+		}
+	}
+	if !hasLetter {
+		return false
+	}
 	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
 		return false
 	}
@@ -394,6 +422,78 @@ func validEmail(value string) bool {
 		}
 	}
 	return true
+}
+
+// validEmailToken rejects matches that are only a slice of a larger token.
+// The regexp is intentionally left simple, so this check supplies the
+// boundaries: an email must not be preceded or followed by another
+// email-shaped byte, a Unicode letter/digit, or a fragment of a URL authority.
+func validEmailToken(text string, start, end int) bool {
+	if start < 0 || end > len(text) || start >= end {
+		return false
+	}
+	if start > 0 {
+		previous, _ := utf8.DecodeLastRuneInString(text[:start])
+		if isEmailTokenRune(previous) {
+			return false
+		}
+	}
+	if end < len(text) {
+		next, size := utf8.DecodeRuneInString(text[end:])
+		switch {
+		case next == '.' || next == '-':
+			// Sentence punctuation may follow an address, but a dot or dash
+			// followed by another token byte means the regexp stopped early.
+			rest := text[end+size:]
+			if rest != "" {
+				after, _ := utf8.DecodeRuneInString(rest)
+				if isEmailTokenRune(after) {
+					return false
+				}
+			}
+		case isEmailTokenRune(next):
+			return false
+		}
+	}
+	return !inURLUserInfo(text, start)
+}
+
+func isEmailTokenRune(r rune) bool {
+	switch r {
+	case '@', '.', '-', '_', '%', '+':
+		return true
+	}
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// inURLUserInfo identifies the part before the at sign in a URL authority
+// (for example https://2026@example.com/). That is a URL credential or
+// userinfo value, not an email token.
+func inURLUserInfo(text string, start int) bool {
+	from := start
+	for from > 0 && !isURLTokenBoundary(text[from-1]) {
+		from--
+	}
+	token := text[from:start]
+	scheme := strings.Index(token, "://")
+	if scheme < 0 {
+		if !strings.HasPrefix(token, "//") {
+			return false
+		}
+		token = token[2:]
+	} else {
+		token = token[scheme+3:]
+	}
+	return !strings.ContainsAny(token, "/?#")
+}
+
+func isURLTokenBoundary(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\f', '\v', '"', '\'', '<', '>', '(', ')', '[', ']', '{', '}',
+		',', ';', '=', '&', '?', '#':
+		return true
+	}
+	return false
 }
 
 func validSSN(value string) bool {
