@@ -265,6 +265,7 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
 	defer client.CloseIdleConnections()
+	captured := newCapturingClient(client)
 
 	registry := discovery.NewRegistry()
 	crawlerClient, err := crawler.New(crawler.Options{
@@ -273,7 +274,7 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 		Threads:   cfg.Threads,
 		Exclude:   cfg.Exclude,
 		UserAgent: userAgent,
-	}, client, manager, registry)
+	}, captured, manager, registry)
 	if err != nil {
 		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
@@ -299,10 +300,11 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 	if err != nil {
 		return CrawlResult{}, analysis.Result{}, endpoint.Snapshot{}, nil, err
 	}
+	observations := captured.Enrich(crawlResult.Observations)
 	analysisResult, err := engine.Analyze(ctx, core.ScanInput{
 		Target:       cfg.Target,
 		Endpoints:    snapshot,
-		Observations: crawlResult.Observations,
+		Observations: observations,
 		Scripts:      crawlResult.Scripts,
 		Scope:        manager,
 		Mode:         cfg.Mode,
@@ -328,7 +330,7 @@ func (r *Runner) realScan(ctx context.Context, cfg config.Config, manager *scope
 		ScriptErrors:  crawlResult.ScriptErrors,
 		Truncated:     crawlResult.Truncated,
 		ScriptsCapped: crawlResult.ScriptsCapped,
-	}, analysisResult, snapshot, crawlResult.Observations, nil
+	}, analysisResult, snapshot, observations, nil
 }
 
 func buildScope(cfg config.Config) (*scope.Manager, error) {

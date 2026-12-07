@@ -155,9 +155,9 @@ resource request is sent and each listed resource receives an
 
 ## What is analyzed
 
-All analyzers consume only bounded responses and scripts already fetched by the
-crawler. They never make their own network requests, execute JavaScript, submit
-forms, or reuse auth sessions.
+All analyzers consume only bounded responses, response metadata, and scripts
+already fetched by the crawler. They never make their own network requests,
+execute JavaScript, submit forms, or reuse auth sessions.
 
 | Module | Passive signal |
 | --- | --- |
@@ -166,6 +166,7 @@ forms, or reuse auth sessions.
 | `gdpr` | Masked personal-data indicators, sensitive response field names, and excessive-field heuristics |
 | `pii` | Conservative email, phone, government-ID, and financial patterns with immediate masking |
 | `redirect` | Redirect-like query parameters, observed 3xx `Location` values, and static client-side navigation sinks |
+| `misconfig` | Passive security-header, CORS, server-banner, verbose-error, directory-index, and TLS indicators |
 | `iac` | Passive analyzer stays inert; active IDOR comparison runs as a separate gated phase |
 
 Static JavaScript analysis reports routes, HTTP methods, browser-controlled
@@ -179,7 +180,7 @@ tokenization at 200,000 tokens. No JavaScript engine or AST dependency is used.
 | Flag | Meaning |
 | --- | --- |
 | `-u, --url` | Target HTTP(S) URL |
-| `-vul, --vulnerability` | Comma-separated `xss,csrf,iac,gdpr,pii,redirect,all`; `-V` is the short alias |
+| `-vul, --vulnerability` | Comma-separated `xss,csrf,iac,gdpr,pii,redirect,misconfig,all`; `-V` is the short alias |
 | `-O, --output` | Report path; must end in `.json`, `.html`, or `.txt` |
 | `-d, --depth` | Crawl depth, 0-10 (default 2) |
 | `-t, --threads` | Crawl workers, 1-50 (default 10) |
@@ -236,10 +237,19 @@ same inventory section; `-O` selects JSON, HTML, or TXT from the file
 extension.
 
 Default modules are `xss,csrf,gdpr,pii,redirect`. `iac` is excluded from the
-default set because it requires two auth profiles. Selecting `all` includes
-`iac`, so `all` also requires `--auth-a` and `--auth-b`. Passive `iac` remains
-inert for Milestone 1-3 compatibility. Active `iac` additionally requires
-`--resources` and runs the controlled IDOR comparison after passive analysis.
+default set because it requires two auth profiles. `misconfig` is also opt-in
+and can be selected with `-V misconfig`. Selecting `all` includes both `iac`
+and `misconfig`, so `all` also requires `--auth-a` and `--auth-b`. Passive
+`iac` remains inert for Milestone 1-3 compatibility. Active `iac`
+additionally requires `--resources` and runs the controlled IDOR comparison
+after passive analysis.
+
+The `misconfig` module checks security headers once per origin, permissive CORS
+combinations, verbose error and stack-trace signatures, end-of-life server
+banners, directory-index pages, and the TLS version/certificate expiry already
+negotiated by the crawler. It uses only responses the crawler fetched, sends no
+additional requests, and reports indicators for human review rather than
+exploitability. See [`docs/SCORING.md`](docs/SCORING.md).
 
 ## Configuration precedence
 
@@ -505,7 +515,7 @@ internal/discovery/  HTML/form/script extraction and endpoint registry
 internal/observation/ bounded response/script handoff model
 internal/javascript/ static-only JavaScript lexer and analyzer
 internal/analysis/   passive engine, deterministic deduplication, exit policy
-internal/modules/    xss, csrf, gdpr, pii, redirect, and passive iac analyzers
+internal/modules/    xss, csrf, gdpr, pii, redirect, misconfig, and passive iac analyzers
 internal/auth/       strict profiles, secret resolution, isolated sessions, auth state
 internal/idor/       resource manifest, comparison checker, classifications
 internal/reporting/  JSON/HTML/TXT writers with atomic, private output

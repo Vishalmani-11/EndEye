@@ -39,7 +39,7 @@ cmd/endeye
             -> internal/core, internal/endpoint, internal/findings,
                internal/javascript, internal/observation
        -> internal/modules
-            -> internal/modules/{xss,csrf,gdpr,pii,redirect,iac}
+            -> internal/modules/{xss,csrf,gdpr,pii,redirect,misconfig,iac}
        -> internal/discovery
             -> internal/endpoint, internal/observation
        -> internal/auth
@@ -327,10 +327,10 @@ generator, not a browser.
 
 ## Passive analyzers
 
-`internal/modules` registers all six analyzers per scan. Registration is
+`internal/modules` registers all built-in analyzers per scan. Registration is
 per-instance; there is no global registry. The default selection is
-`xss,csrf,gdpr,pii,redirect`; `iac` is only registered when selected and its
-passive analyzer remains inert. Active IDOR comparison is a separate phase.
+`xss,csrf,gdpr,pii,redirect`; `iac` and `misconfig` are opt-in. Passive `iac`
+remains inert. Active IDOR comparison is a separate phase.
 
 All analyzers:
 
@@ -556,9 +556,10 @@ submissions, logins, or state-changing requests are enabled.
 ### Default modules
 
 The default set is `xss,csrf,gdpr,pii,redirect`. `iac` is excluded because it
-requires two auth profiles. The selector `all` expands to all six modules and
-therefore also requires both auth profiles. Passive `iac` remains inert even
-when selected; active IDOR runs as a separate gated phase.
+requires two auth profiles; `misconfig` is an opt-in server-configuration
+review. The selector `all` expands to all seven modules and therefore also
+requires both auth profiles. Passive `iac` remains inert even when selected;
+active IDOR runs as a separate gated phase.
 
 ### Configuration file path
 

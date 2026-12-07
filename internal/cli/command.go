@@ -107,7 +107,7 @@ func (r *Runner) parseInvocation(ctx context.Context, args []string) (inv invoca
 
 	flags := cmd.Flags()
 	flags.StringVarP(&urlValue, "url", "u", "", "target HTTP(S) URL")
-	flags.StringVarP(&vulnerabilityValue, "vulnerability", "V", "", "modules: xss,csrf,iac,gdpr,pii,redirect,all (legacy alias: -vul)")
+	flags.StringVarP(&vulnerabilityValue, "vulnerability", "V", "", "modules: xss,csrf,iac,gdpr,pii,redirect,misconfig,all (legacy alias: -vul)")
 	flags.StringVarP(&outputValue, "output", "O", "", "report path; extension selects .json, .html, or .txt")
 	flags.IntVarP(&depth, "depth", "d", 0, "maximum crawl depth (default 2)")
 	flags.IntVarP(&threads, "threads", "t", 0, "crawler workers (default 10, max 50)")

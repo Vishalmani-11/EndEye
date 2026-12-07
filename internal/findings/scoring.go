@@ -62,6 +62,21 @@ const (
 	PIIGovernmentID       Indicator = "pii.government_id"
 	PIIFinancialID        Indicator = "pii.financial_identifier"
 	PIISuppressed         Indicator = "pii.suppressed"
+
+	// Misconfiguration indicators. These are passive observations of response
+	// metadata and already-fetched bodies; none implies exploitability.
+	MisconfigCSPMissing               Indicator = "misconfig.csp.missing"
+	MisconfigXFrameOptionsMissing     Indicator = "misconfig.x_frame_options.missing"
+	MisconfigXContentTypeMissing      Indicator = "misconfig.x_content_type_options.missing"
+	MisconfigHSTSMissing              Indicator = "misconfig.hsts.missing"
+	MisconfigHSTSWeak                 Indicator = "misconfig.hsts.weak_max_age"
+	MisconfigCORSWildcardCredentialed Indicator = "misconfig.cors.wildcard_credentials"
+	MisconfigCORSWildcard             Indicator = "misconfig.cors.wildcard"
+	MisconfigVerboseError             Indicator = "misconfig.verbose_error"
+	MisconfigOutdatedBanner           Indicator = "misconfig.outdated_banner"
+	MisconfigDirectoryListing         Indicator = "misconfig.directory_listing"
+	MisconfigTLSCertExpiring          Indicator = "misconfig.tls.certificate_expiring"
+	MisconfigTLSVersionOld            Indicator = "misconfig.tls.version_old"
 )
 
 // ReflectionAttributionNotEstablishedNote is shared by the scoring table and
@@ -139,6 +154,20 @@ var scoringTable = []ScoreRule{
 	{PIIGovernmentID, StatusPotential, SeverityHigh, ConfidenceMedium, "Government identifier pattern observed", true, "The identifier may be synthetic, authorized, or public; no breach conclusion is drawn."},
 	{PIIFinancialID, StatusPotential, SeverityHigh, ConfidenceMedium, "Financial identifier pattern observed", true, "The identifier may be synthetic, authorized, or public; no breach conclusion is drawn."},
 	{PIISuppressed, StatusDiscovered, SeverityInformational, ConfidenceLow, "PII-like value suppressed", false, "The value was suppressed because it lacks sufficient context or validation."},
+
+	// Misconfiguration.
+	{MisconfigCSPMissing, StatusDiscovered, SeverityInformational, ConfidenceHigh, "Content-Security-Policy header not observed", true, "Header absence is directly observable, but many sites intentionally omit CSP for compatibility; applicability and risk require human judgment."},
+	{MisconfigXFrameOptionsMissing, StatusDiscovered, SeverityLow, ConfidenceHigh, "Framing protection header not observed", true, "Neither X-Frame-Options nor a CSP frame-ancestors directive was observed; applicability depends on whether the page is meant to be framed."},
+	{MisconfigXContentTypeMissing, StatusDiscovered, SeverityLow, ConfidenceHigh, "X-Content-Type-Options: nosniff not observed", true, "Header absence is directly observable, but the practical risk depends on content types and browser behavior; this is an indicator requiring human judgment."},
+	{MisconfigHSTSMissing, StatusDiscovered, SeverityLow, ConfidenceHigh, "Strict-Transport-Security header not observed on an HTTPS origin", true, "The header was absent from the observed HTTPS responses, but its applicability depends on the deployment and whether all subresources are HTTPS-only."},
+	{MisconfigHSTSWeak, StatusDiscovered, SeverityLow, ConfidenceHigh, "Strict-Transport-Security max-age is missing or below six months", true, "The max-age value was observed or found missing/unparseable; whether the policy is appropriate for this deployment requires human judgment."},
+	{MisconfigCORSWildcardCredentialed, StatusPotential, SeverityMedium, ConfidenceHigh, "Permissive CORS wildcard combined with credentials", true, "This combination is invalid per the CORS specification, but browser behavior and actual cross-origin access were not tested; no exploitability is claimed."},
+	{MisconfigCORSWildcard, StatusDiscovered, SeverityInformational, ConfidenceHigh, "Permissive CORS wildcard allows any origin", true, "The wildcard was directly observed without credentials; whether any response is sensitive requires human review."},
+	{MisconfigVerboseError, StatusPotential, SeverityMedium, ConfidenceMedium, "Verbose error or stack-trace disclosure observed", true, "The page was fetched incidentally and may be a custom or test error page; no exploitation was attempted and the full body was not retained."},
+	{MisconfigOutdatedBanner, StatusDiscovered, SeverityLow, ConfidenceHigh, "Outdated server or runtime banner observed", true, "The banner identifies a version pattern only; specific CVE applicability was not checked and no exploit was attempted."},
+	{MisconfigDirectoryListing, StatusPotential, SeverityMedium, ConfidenceHigh, "Directory listing page observed", true, "The page may be intentional or access-controlled; no files beyond the crawled page were requested and no exploitability is claimed."},
+	{MisconfigTLSCertExpiring, StatusDiscovered, SeverityMedium, ConfidenceHigh, "TLS certificate expires soon", true, "The expiry was read from the existing connection; certificate validity, hostname coverage, and renewal automation were not otherwise assessed."},
+	{MisconfigTLSVersionOld, StatusDiscovered, SeverityLow, ConfidenceHigh, "Obsolete TLS version negotiated", true, "The negotiated version was observed on the existing connection; no protocol downgrade test was performed."},
 }
 
 var scoringByIndicator = func() map[Indicator]ScoreRule {

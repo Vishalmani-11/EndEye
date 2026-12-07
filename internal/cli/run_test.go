@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func (m *countingModule) Analyze(context.Context, core.ScanInput) ([]findings.Fi
 
 func selectorRegistry(t *testing.T) (func(*core.Registry) error, map[string]*countingModule) {
 	t.Helper()
-	names := []string{"xss", "csrf", "iac", "gdpr", "pii", "redirect"}
+	names := []string{"xss", "csrf", "iac", "gdpr", "pii", "redirect", "misconfig"}
 	modules := make(map[string]*countingModule, len(names))
 	for _, name := range names {
 		modules[name] = &countingModule{name: name}
@@ -142,10 +143,11 @@ func TestSelectorDispatchesEachModuleExactlyOnce(t *testing.T) {
 		{"gdpr", "gdpr", false, map[string]int{"gdpr": 1}},
 		{"pii", "pii", false, map[string]int{"pii": 1}},
 		{"redirect", "redirect", false, map[string]int{"redirect": 1}},
+		{"misconfig", "misconfig", false, map[string]int{"misconfig": 1}},
 		{"combination", "xss, gdpr", false, map[string]int{"xss": 1, "gdpr": 1}},
 		{"duplicates", "xss,xss, gdpr , gdpr", false, map[string]int{"xss": 1, "gdpr": 1}},
 		{"mixed case and whitespace", " XSS , GdPr ", false, map[string]int{"xss": 1, "gdpr": 1}},
-		{"all", "all", true, map[string]int{"xss": 1, "csrf": 1, "iac": 1, "gdpr": 1, "pii": 1, "redirect": 1}},
+		{"all", "all", true, map[string]int{"xss": 1, "csrf": 1, "iac": 1, "gdpr": 1, "pii": 1, "redirect": 1, "misconfig": 1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -322,4 +324,51 @@ func calls(modules map[string]*countingModule) map[string]int {
 		out[name] = module.calls
 	}
 	return out
+}
+
+func TestMisconfigScanMakesOnlyTheCrawlRequest(t *testing.T) {
+	var mu sync.Mutex
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		_, _ = w.Write([]byte(`<html><body>request-log fixture</body></html>`))
+	}))
+	t.Cleanup(server.Close)
+	scopePath := selectorScope(t, server.URL)
+
+	var stdout, stderr bytes.Buffer
+	runner := Runner{
+		Version:   "test-version",
+		LookupEnv: func(string) (string, bool) { return "", false },
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+	}
+	code := runner.Run(context.Background(), []string{
+		"-u", server.URL,
+		"--scope", scopePath,
+		"--depth", "0",
+		"-V", "misconfig",
+		"--no-color",
+		"--quiet",
+	})
+	if code != ExitFindings {
+		t.Fatalf("exit = %d, stdout = %q stderr = %q", code, stdout.String(), stderr.String())
+	}
+	mu.Lock()
+	got := append([]string(nil), requests...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "GET /" {
+		t.Fatalf("request log = %v, want exactly one GET /", got)
+	}
+	if strings.Contains(stdout.String(), "\x1b") {
+		t.Fatalf("stdout contains ANSI: %q", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
 }

@@ -13,7 +13,7 @@ func TestRegisterAllPassiveModules(t *testing.T) {
 	if err := Register(registry); err != nil {
 		t.Fatalf("Register() error = %v", err)
 	}
-	want := []string{"xss", "csrf", "iac", "gdpr", "pii", "redirect"}
+	want := []string{"xss", "csrf", "iac", "gdpr", "pii", "redirect", "misconfig"}
 	if got := registry.Names(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("names = %v, want %v", got, want)
 	}

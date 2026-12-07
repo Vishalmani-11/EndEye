@@ -4,6 +4,7 @@
 package observation
 
 import (
+	"crypto/tls"
 	"time"
 
 	"endeye/internal/endpoint"
@@ -23,19 +24,49 @@ type Cookie struct {
 // bounded by the crawler; Truncated records whether the original body was
 // larger than the retained analysis window.
 type Response struct {
-	URL                      string
-	Method                   endpoint.Method
-	StatusCode               int
-	ContentType              string
-	Body                     []byte
-	Truncated                bool
-	Location                 string
-	ContentSecurityPolicy    string
-	XFrameOptions            string
-	AccessControlAllowOrigin string
-	Cookies                  []Cookie
-	AuthContext              endpoint.AuthContext
-	DiscoveredAt             time.Time
+	URL                           string
+	Method                        endpoint.Method
+	StatusCode                    int
+	ContentType                   string
+	Body                          []byte
+	Truncated                     bool
+	Location                      string
+	ContentSecurityPolicy         string
+	XFrameOptions                 string
+	AccessControlAllowOrigin      string
+	XContentTypeOptions           string
+	StrictTransportSecurity       string
+	AccessControlAllowCredentials string
+	Server                        string
+	XPoweredBy                    string
+	TLS                           *TLSState
+	Cookies                       []Cookie
+	AuthContext                   endpoint.AuthContext
+	DiscoveredAt                  time.Time
+}
+
+// TLSState is the small, non-secret portion of the already-negotiated TLS
+// connection that passive analyzers may inspect. Certificate material itself
+// is not retained.
+type TLSState struct {
+	Version             uint16
+	CertificateNotAfter time.Time
+	CertificatePresent  bool
+}
+
+// TLSStateFromConnection copies only the negotiated version and leaf
+// certificate expiry from an existing connection. It never opens a connection
+// and never retains certificates, keys, or session material.
+func TLSStateFromConnection(state *tls.ConnectionState) *TLSState {
+	if state == nil {
+		return nil
+	}
+	out := &TLSState{Version: state.Version}
+	if len(state.PeerCertificates) > 0 && state.PeerCertificates[0] != nil {
+		out.CertificateNotAfter = state.PeerCertificates[0].NotAfter.UTC()
+		out.CertificatePresent = true
+	}
+	return out
 }
 
 // Script is a static JavaScript source. Inline scripts carry their source in
@@ -57,6 +88,10 @@ func CloneResponse(r Response) Response {
 	clone := r
 	clone.Body = append([]byte(nil), r.Body...)
 	clone.Cookies = append([]Cookie(nil), r.Cookies...)
+	if r.TLS != nil {
+		tlsState := *r.TLS
+		clone.TLS = &tlsState
+	}
 	return clone
 }
 

@@ -77,11 +77,55 @@ CLI exit code.
 | `pii.government_id` | potential | high | medium | Finding |
 | `pii.financial_identifier` | potential | high | medium | Finding |
 | `pii.suppressed` | discovered | informational | low | Observation |
+| `misconfig.csp.missing` | discovered | informational | high | Finding |
+| `misconfig.x_frame_options.missing` | discovered | low | high | Finding |
+| `misconfig.x_content_type_options.missing` | discovered | low | high | Finding |
+| `misconfig.hsts.missing` | discovered | low | high | Finding |
+| `misconfig.hsts.weak_max_age` | discovered | low | high | Finding |
+| `misconfig.cors.wildcard_credentials` | potential | medium | high | Finding |
+| `misconfig.cors.wildcard` | discovered | informational | high | Finding |
+| `misconfig.verbose_error` | potential | medium | medium | Finding |
+| `misconfig.outdated_banner` | discovered | low | high | Finding |
+| `misconfig.directory_listing` | potential | medium | high | Finding |
+| `misconfig.tls.certificate_expiring` | discovered | medium | high | Finding |
+| `misconfig.tls.version_old` | discovered | low | high | Finding |
 
 The government-identifier and financial-identifier rows are additional
 conservative indicators permitted by the module rules ("other identifiers:
 only with checksum or strong context"). The remaining rows implement the M3
 table exactly.
+
+## Misconfiguration indicators
+
+The `misconfig` module reads only response metadata and bodies already fetched
+by the crawler. It sends no requests, follows no new links, and opens no second
+TLS connection.
+
+- Header checks run once per distinct origin. CSP absence is informational;
+  missing framing protection, missing `X-Content-Type-Options: nosniff`,
+  missing HSTS on HTTPS, and HSTS `max-age` missing or below 15768000 seconds
+  are low. A present HSTS header without a parseable `max-age` is treated as
+  zero and reported with the observed raw value.
+- `Access-Control-Allow-Origin: *` with `Access-Control-Allow-Credentials:
+  true` is potential/medium; the wildcard alone is informational. The invalid
+  credentialed combination is an observed configuration signal, not proof of
+  cross-origin access.
+- Verbose error findings use `potential/medium/medium` for HTTP 500 responses
+  or recognized framework/debug signatures. Evidence stores only the matched
+  signature line, never the full body.
+- End-of-life banner patterns cover Apache 2.2.x and 2.4.0-2.4.6, nginx
+  1.0-1.9, and PHP 5.x and 7.0-7.2. The evidence states that specific CVE
+  applicability was not checked.
+- Directory-index findings require an `Index of /` title or autoindex heading
+  plus a parent-directory link.
+- TLS checks use the version and leaf-certificate expiry from the existing
+  connection. Expiry within 30 days (or already expired) is
+  `discovered/medium/high`; a negotiated version below TLS 1.2 is
+  `discovered/low/high`.
+
+Findings are deduplicated per origin and check type. Every row is an indicator
+for human review; none claims exploitability, and header absence alone does
+not establish a vulnerability.
 
 ## XSS RCDATA reflection
 

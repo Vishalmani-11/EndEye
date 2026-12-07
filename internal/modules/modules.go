@@ -7,6 +7,7 @@ import (
 	"endeye/internal/modules/csrf"
 	"endeye/internal/modules/gdpr"
 	"endeye/internal/modules/iac"
+	"endeye/internal/modules/misconfig"
 	"endeye/internal/modules/pii"
 	"endeye/internal/modules/redirect"
 	"endeye/internal/modules/xss"
@@ -24,6 +25,7 @@ func Register(registry *core.Registry) error {
 		gdpr.New(),
 		pii.New(),
 		redirect.New(),
+		misconfig.New(),
 	} {
 		if err := registry.Register(module); err != nil {
 			return err
