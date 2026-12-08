@@ -48,12 +48,55 @@ func (o Owner) Role() auth.Role {
 	return auth.RoleA
 }
 
+// OwnerPrivilege describes the declared owner's privilege relative to the
+// comparison identity for one resource. Empty is treated as peer.
+type OwnerPrivilege string
+
+const (
+	OwnerPrivilegePeer     OwnerPrivilege = "peer"
+	OwnerPrivilegeElevated OwnerPrivilege = "elevated"
+)
+
+// Valid reports whether p is absent, peer, or elevated.
+func (p OwnerPrivilege) Valid() bool {
+	switch p {
+	case "", OwnerPrivilegePeer, OwnerPrivilegeElevated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Effective returns the privilege used for classification. An absent value
+// means peer and is not mutated in the parsed manifest.
+func (p OwnerPrivilege) Effective() OwnerPrivilege {
+	if p == "" {
+		return OwnerPrivilegePeer
+	}
+	return p
+}
+
+// UnmarshalJSON rejects null explicitly: an absent field is peer, but an
+// explicit null is not a valid string enum value.
+func (p *OwnerPrivilege) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return fmt.Errorf("owner_privilege must be a string")
+	}
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*p = OwnerPrivilege(value)
+	return nil
+}
+
 // Resource is one explicitly authorized comparison target.
 type Resource struct {
-	ID     string          `json:"id"`
-	URL    string          `json:"url"`
-	Owner  Owner           `json:"owner"`
-	Method endpoint.Method `json:"method"`
+	ID             string          `json:"id"`
+	URL            string          `json:"url"`
+	Owner          Owner           `json:"owner"`
+	Method         endpoint.Method `json:"method"`
+	OwnerPrivilege OwnerPrivilege  `json:"owner_privilege,omitempty"`
 }
 
 // Manifest is the strict on-disk resource list.
@@ -131,6 +174,9 @@ func (m Manifest) Normalize() (Manifest, error) {
 		}
 		if !resource.Method.Requestable() {
 			return Manifest{}, fmt.Errorf("%w: resource %d method must be GET, HEAD, or OPTIONS", ErrInvalidManifest, index+1)
+		}
+		if !resource.OwnerPrivilege.Valid() {
+			return Manifest{}, fmt.Errorf("%w: resource %d owner_privilege must be peer or elevated", ErrInvalidManifest, index+1)
 		}
 		if strings.Contains(resource.URL, "#") {
 			return Manifest{}, fmt.Errorf("%w: resource %d url must not contain a fragment", ErrInvalidManifest, index+1)

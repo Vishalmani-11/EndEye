@@ -176,6 +176,7 @@ func (c *Checker) Compare(ctx context.Context, manifest Manifest) ([]findings.Fi
 		other := owner.Other()
 		observation := Observation{
 			Method:                  resource.Method,
+			OwnerPrivilege:          resource.OwnerPrivilege,
 			OwnerAuthenticated:      summary.States[owner] == auth.StateAuthenticated,
 			ComparisonAuthenticated: summary.States[other] == auth.StateAuthenticated,
 		}
@@ -272,6 +273,15 @@ func metaFor(classification Classification) classificationMeta {
 			summary:     "Both identities received successful responses with different content for a resource owned by one identity. HTTP 200 alone does not prove an authorization bypass.",
 			remediation: "Verify object-level authorization on the server and confirm the resource is restricted to its owner. Review the comparison manually before treating it as a confirmed issue.",
 		}
+	case ClassificationVerticalPrivilegeEscalationSuspected:
+		return classificationMeta{
+			title:       "IDOR: vertical privilege escalation suspected",
+			status:      findings.StatusSuspected,
+			severity:    findings.SeverityHigh,
+			confidence:  findings.ConfidenceMedium,
+			summary:     "The higher-privileged owner identity and the lower-privileged comparison identity received distinct successful responses for the same resource. HTTP 200 and a body difference do not prove privilege escalation.",
+			remediation: "Verify object-level and role-level authorization on the server and confirm the lower-privileged identity should not receive the owner's view. Review the comparison manually before treating it as a confirmed issue.",
+		}
 	case ClassificationAccessDenied:
 		return classificationMeta{
 			title:       "IDOR: resource access denied during comparison",
@@ -348,6 +358,14 @@ func (c *Checker) finding(resource Resource, owner, other auth.Role, classificat
 		"owner_authentication":      string(states[owner]),
 		"comparison_authentication": string(states[other]),
 		"body_relation":             bodyRelation(observation),
+	}
+	switch classification {
+	case ClassificationCrossIdentityAccessSuspected:
+		details["access_direction"] = "horizontal"
+	case ClassificationVerticalPrivilegeEscalationSuspected:
+		details["access_direction"] = "vertical"
+		details["owner_privilege"] = string(resource.OwnerPrivilege.Effective())
+		details["comparison_privilege"] = "standard"
 	}
 	return findings.New(findings.Params{
 		Module:     "iac",

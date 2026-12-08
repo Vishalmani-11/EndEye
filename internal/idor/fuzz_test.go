@@ -24,13 +24,15 @@ func FuzzParseManifest(f *testing.F) {
 }
 
 func FuzzClassifyIDOR(f *testing.F) {
-	f.Add([]byte("owner"), []byte("other"), 200, 200, "GET", true, true, false, false)
-	f.Add([]byte("same"), []byte("same"), 200, 200, "GET", true, true, false, false)
-	f.Add([]byte("owner"), []byte(""), 200, 403, "GET", true, true, false, false)
-	f.Add([]byte(""), []byte(""), 0, 0, "GET", false, false, true, true)
-	f.Fuzz(func(t *testing.T, ownerBody, comparisonBody []byte, ownerStatus, comparisonStatus int, method string, ownerAuthenticated, comparisonAuthenticated, ownerError, comparisonError bool) {
+	f.Add([]byte("owner"), []byte("other"), 200, 200, "GET", true, true, false, false, "")
+	f.Add([]byte("owner"), []byte("other"), 200, 200, "GET", true, true, false, false, "elevated")
+	f.Add([]byte("same"), []byte("same"), 200, 200, "GET", true, true, false, false, "")
+	f.Add([]byte("owner"), []byte(""), 200, 403, "GET", true, true, false, false, "")
+	f.Add([]byte(""), []byte(""), 0, 0, "GET", false, false, true, true, "")
+	f.Fuzz(func(t *testing.T, ownerBody, comparisonBody []byte, ownerStatus, comparisonStatus int, method string, ownerAuthenticated, comparisonAuthenticated, ownerError, comparisonError bool, ownerPrivilege string) {
 		classification := Classify(Observation{
 			Method:                  endpoint.Method(method),
+			OwnerPrivilege:          OwnerPrivilege(ownerPrivilege),
 			OwnerStatus:             ownerStatus,
 			ComparisonStatus:        comparisonStatus,
 			OwnerBody:               ownerBody,

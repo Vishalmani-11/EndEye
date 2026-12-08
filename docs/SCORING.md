@@ -95,6 +95,33 @@ conservative indicators permitted by the module rules ("other identifiers:
 only with checksum or strong context"). The remaining rows implement the M3
 table exactly.
 
+## IDOR privilege-direction classifications
+
+The IDOR classifier in `internal/idor` owns its own classification values.
+They use the same status, severity, and confidence axes but are not
+`findings.Indicator` rows in the passive scoring table.
+
+| Classification | Status | Severity | Confidence | Result |
+| --- | --- | --- | --- | --- |
+| `cross_identity_access_suspected` | suspected | high | medium | Finding (horizontal) |
+| `vertical_privilege_escalation_suspected` | suspected | high | medium (provisional) | Finding (vertical) |
+
+`cross_identity_access_suspected` is the existing horizontal result. It is
+emitted with `access_direction=horizontal`. The vertical row is added only
+when the manifest marks the resource's declared owner as
+`owner_privilege: "elevated"` and the same cross-identity preconditions hold:
+both identities authenticated, both responses successful, GET, non-empty and
+untruncated bodies, a stable body difference, and no owner-denied /
+comparison-success direction contradiction. Neither classification is
+`validated`; both remain indicators requiring human review.
+
+Confidence calibration is **provisional** pending the control-pair mechanism
+described in `docs/M4_STEP2_DESIGN.md` §3. This implementation uses a single
+`medium` confidence for the vertical row. When control-pair validation lands,
+the value must become `medium` when a supporting control is available and
+`low` when the control is unavailable or partial; a contradicted direction
+must force `inconclusive` rather than a vertical finding.
+
 ## PII context, boundaries, and masking
 
 The passive PII analyzer reports only one literal candidate per finding. The

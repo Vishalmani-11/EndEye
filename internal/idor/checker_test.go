@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"endeye/internal/auth"
 	"endeye/internal/endpoint"
+	"endeye/internal/findings"
 	"endeye/internal/scope"
 )
 
@@ -193,6 +196,286 @@ func TestCompareClassificationsAndIsolation(t *testing.T) {
 	}
 	if resourceRequests != len(manifest.Resources)*2 {
 		t.Fatalf("resource requests = %d, want %d", resourceRequests, len(manifest.Resources)*2)
+	}
+}
+
+func TestOwnerPrivilegeClassification(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, _ := r.Cookie("id")
+		value := ""
+		if cookie != nil {
+			value = cookie.Value
+		}
+		switch r.URL.Path {
+		case "/whoami":
+			switch value {
+			case "A_SECRET":
+				_, _ = w.Write([]byte("welcome A"))
+			case "B_SECRET":
+				_, _ = w.Write([]byte("welcome B"))
+			default:
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			}
+		case "/login":
+			if value != "" {
+				_, _ = w.Write([]byte("already signed in"))
+				return
+			}
+			_, _ = w.Write([]byte("sign in"))
+		case "/resource/cross":
+			switch value {
+			case "A_SECRET":
+				_, _ = w.Write([]byte("owner secret"))
+			case "B_SECRET":
+				_, _ = w.Write([]byte("comparison secret"))
+			default:
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	base := server.URL + "/"
+	sessionA, profileA := testSession(t, auth.RoleA, base, "A_SECRET", "A")
+	sessionB, profileB := testSession(t, auth.RoleB, base, "B_SECRET", "B")
+	manager := testLabScope(t, server.URL)
+	checker := newTestChecker(t, manager, profileA, profileB, sessionA, sessionB)
+
+	tests := []struct {
+		name      string
+		field     string
+		want      Classification
+		direction string
+	}{
+		{name: "absent", want: ClassificationCrossIdentityAccessSuspected, direction: "horizontal"},
+		{name: "peer", field: `,"owner_privilege":"peer"`, want: ClassificationCrossIdentityAccessSuspected, direction: "horizontal"},
+		{name: "elevated", field: `,"owner_privilege":"elevated"`, want: ClassificationVerticalPrivilegeEscalationSuspected, direction: "vertical"},
+	}
+	var absentFinding, peerFinding findings.Finding
+	var haveAbsent, havePeer bool
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"resources":[{"id":"cross","url":%q,"owner":"identity-a","method":"GET"%s}]}`,
+				base+"resource/cross", tt.field)
+			manifest, err := Parse([]byte(body))
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			found, _, err := checker.Compare(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("Compare() error = %v", err)
+			}
+			if len(found) != 1 {
+				t.Fatalf("findings = %d, want 1", len(found))
+			}
+			finding := found[0]
+			classification := Classification(finding.Evidence.Details["classification"])
+			if classification != tt.want {
+				t.Fatalf("classification = %q, want %q", classification, tt.want)
+			}
+			if finding.Evidence.Details["access_direction"] != tt.direction {
+				t.Fatalf("access_direction = %q, want %q", finding.Evidence.Details["access_direction"], tt.direction)
+			}
+			if finding.Module != "iac" {
+				t.Fatalf("module = %q, want iac", finding.Module)
+			}
+			if finding.Status != findings.StatusSuspected {
+				t.Fatalf("status = %q, want suspected", finding.Status)
+			}
+			if finding.Severity != findings.SeverityHigh {
+				t.Fatalf("severity = %q, want high", finding.Severity)
+			}
+			if finding.Confidence != findings.ConfidenceMedium {
+				t.Fatalf("confidence = %q, want medium", finding.Confidence)
+			}
+			if finding.Validated {
+				t.Fatal("finding must not be validated")
+			}
+			switch tt.want {
+			case ClassificationVerticalPrivilegeEscalationSuspected:
+				if !strings.HasPrefix(finding.Title, "IDOR: vertical privilege escalation suspected") {
+					t.Fatalf("title = %q", finding.Title)
+				}
+				if got := finding.Evidence.Details["owner_privilege"]; got != "elevated" {
+					t.Fatalf("owner_privilege = %q, want elevated", got)
+				}
+				if got := finding.Evidence.Details["comparison_privilege"]; got != "standard" {
+					t.Fatalf("comparison_privilege = %q, want standard", got)
+				}
+			case ClassificationCrossIdentityAccessSuspected:
+				if !strings.HasPrefix(finding.Title, "IDOR: cross-identity access suspected") {
+					t.Fatalf("title = %q", finding.Title)
+				}
+				if _, exists := finding.Evidence.Details["owner_privilege"]; exists {
+					t.Fatal("horizontal finding unexpectedly contains owner_privilege")
+				}
+				if _, exists := finding.Evidence.Details["comparison_privilege"]; exists {
+					t.Fatal("horizontal finding unexpectedly contains comparison_privilege")
+				}
+			}
+			switch tt.name {
+			case "absent":
+				absentFinding = finding
+				haveAbsent = true
+			case "peer":
+				peerFinding = finding
+				havePeer = true
+			}
+		})
+	}
+	if !haveAbsent || !havePeer {
+		t.Fatal("absent or peer finding was not produced")
+	}
+	if !reflect.DeepEqual(absentFinding, peerFinding) {
+		t.Fatalf("explicit peer changed the finding:\nabsent=%+v\n  peer=%+v", absentFinding, peerFinding)
+	}
+}
+
+func TestDirectDirectionContradiction(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie, _ := r.Cookie("id")
+		value := ""
+		if cookie != nil {
+			value = cookie.Value
+		}
+		switch r.URL.Path {
+		case "/whoami":
+			switch value {
+			case "A_SECRET":
+				_, _ = w.Write([]byte("welcome A"))
+			case "B_SECRET":
+				_, _ = w.Write([]byte("welcome B"))
+			default:
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			}
+		case "/login":
+			if value != "" {
+				_, _ = w.Write([]byte("already signed in"))
+				return
+			}
+			_, _ = w.Write([]byte("sign in"))
+		case "/resource/reversed":
+			switch value {
+			case "A_SECRET":
+				http.Error(w, "forbidden", http.StatusForbidden)
+			case "B_SECRET":
+				_, _ = w.Write([]byte("comparison view"))
+			default:
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	base := server.URL + "/"
+	sessionA, profileA := testSession(t, auth.RoleA, base, "A_SECRET", "A")
+	sessionB, profileB := testSession(t, auth.RoleB, base, "B_SECRET", "B")
+	manager := testLabScope(t, server.URL)
+	checker := newTestChecker(t, manager, profileA, profileB, sessionA, sessionB)
+
+	tests := []struct {
+		name  string
+		field string
+	}{
+		{name: "default"},
+		{name: "elevated", field: `,"owner_privilege":"elevated"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"resources":[{"id":"reversed","url":%q,"owner":"identity-a","method":"GET"%s}]}`,
+				base+"resource/reversed", tt.field)
+			manifest, err := Parse([]byte(body))
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			found, _, err := checker.Compare(context.Background(), manifest)
+			if err != nil {
+				t.Fatalf("Compare() error = %v", err)
+			}
+			if len(found) != 1 {
+				t.Fatalf("findings = %d, want 1", len(found))
+			}
+			classification := Classification(found[0].Evidence.Details["classification"])
+			if classification != ClassificationInconclusive {
+				t.Fatalf("classification = %q, want inconclusive", classification)
+			}
+			if classification == ClassificationVerticalPrivilegeEscalationSuspected {
+				t.Fatal("reversed direction must never be vertical")
+			}
+			if _, exists := found[0].Evidence.Details["access_direction"]; exists {
+				t.Fatal("inconclusive finding unexpectedly contains access_direction")
+			}
+		})
+	}
+}
+
+func TestHorizontalFindingAddsOnlyAccessDirection(t *testing.T) {
+	checker := &Checker{clock: fixedClock{now: idorTime}}
+	resource := Resource{
+		ID:     "horizontal",
+		URL:    "https://app.example.test/objects/42",
+		Owner:  OwnerA,
+		Method: endpoint.MethodGET,
+	}
+	observation := Observation{
+		Method:                  endpoint.MethodGET,
+		OwnerAuthenticated:      true,
+		ComparisonAuthenticated: true,
+		OwnerStatus:             http.StatusOK,
+		ComparisonStatus:        http.StatusOK,
+		OwnerBody:               []byte("owner"),
+		ComparisonBody:          []byte("comparison"),
+	}
+	got, err := checker.finding(resource, auth.RoleA, auth.RoleB, ClassificationCrossIdentityAccessSuspected, observation, map[auth.Role]auth.State{
+		auth.RoleA: auth.StateAuthenticated,
+		auth.RoleB: auth.StateAuthenticated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Evidence.Details["access_direction"] != "horizontal" {
+		t.Fatalf("access_direction = %q, want horizontal", got.Evidence.Details["access_direction"])
+	}
+
+	safeURL := findings.SafeURL(resource.URL)
+	fingerprint := resourceFingerprint(resource.ID)
+	want, err := findings.New(findings.Params{
+		Module:     "iac",
+		Title:      "IDOR: cross-identity access suspected [resource " + fingerprint + "]",
+		URL:        safeURL,
+		Method:     endpoint.MethodGET,
+		Status:     findings.StatusSuspected,
+		Severity:   findings.SeverityHigh,
+		Confidence: findings.ConfidenceMedium,
+		Evidence: findings.Evidence{
+			Summary:  "Both identities received successful responses with different content for a resource owned by one identity. HTTP 200 alone does not prove an authorization bypass.",
+			Location: safeURL,
+			Details: map[string]string{
+				"classification":            string(ClassificationCrossIdentityAccessSuspected),
+				"resource_fingerprint":      fingerprint,
+				"owner_identity":            string(OwnerA),
+				"comparison_identity":       string(OwnerB),
+				"method":                    string(endpoint.MethodGET),
+				"owner_status":              "200",
+				"comparison_status":         "200",
+				"owner_authentication":      string(auth.StateAuthenticated),
+				"comparison_authentication": string(auth.StateAuthenticated),
+				"body_relation":             "different",
+			},
+		},
+		Remediation: "Verify object-level authorization on the server and confirm the resource is restricted to its owner. Review the comparison manually before treating it as a confirmed issue.",
+		Timestamp:   idorTime,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(got.Evidence.Details, "access_direction")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("horizontal finding changed beyond access_direction:\n got=%+v\nwant=%+v", got, want)
 	}
 }
 

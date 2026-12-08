@@ -2,6 +2,7 @@ package idor
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -52,6 +53,93 @@ func TestParseManifestRejectsUnsafeInput(t *testing.T) {
 				t.Fatalf("Parse() error = %v, want ErrInvalidManifest", err)
 			}
 		})
+	}
+}
+
+func TestParseManifestOwnerPrivilege(t *testing.T) {
+	tests := []struct {
+		name      string
+		field     string
+		want      OwnerPrivilege
+		effective OwnerPrivilege
+	}{
+		{name: "absent", effective: OwnerPrivilegePeer},
+		{name: "empty", field: `,"owner_privilege":""`, effective: OwnerPrivilegePeer},
+		{name: "peer", field: `,"owner_privilege":"peer"`, want: OwnerPrivilegePeer, effective: OwnerPrivilegePeer},
+		{name: "elevated", field: `,"owner_privilege":"elevated"`, want: OwnerPrivilegeElevated, effective: OwnerPrivilegeElevated},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"resources":[{"id":"one","url":"https://app.example.test/one","owner":"identity-a","method":"GET"%s}]}`, tt.field)
+			manifest, err := Parse([]byte(body))
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			if got := manifest.Resources[0].OwnerPrivilege; got != tt.want {
+				t.Fatalf("OwnerPrivilege = %q, want %q", got, tt.want)
+			}
+			if got := manifest.Resources[0].OwnerPrivilege.Effective(); got != tt.effective {
+				t.Fatalf("Effective() = %q, want %q", got, tt.effective)
+			}
+		})
+	}
+}
+
+func TestParseManifestRejectsInvalidOwnerPrivilege(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "unknown string", value: `"admin"`},
+		{name: "number", value: `1`},
+		{name: "boolean", value: `true`},
+		{name: "null", value: `null`},
+		{name: "object", value: `{}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"resources":[{"id":"one","url":"https://app.example.test/one","owner":"identity-a","method":"GET","owner_privilege":%s}]}`, tt.value)
+			if _, err := Parse([]byte(body)); !errors.Is(err, ErrInvalidManifest) {
+				t.Fatalf("Parse() error = %v, want ErrInvalidManifest", err)
+			}
+		})
+	}
+}
+
+func TestOldManifestStillParsesAndClassifies(t *testing.T) {
+	const oldManifest = `{
+		"resources": [
+			{"id": "invoice-1001", "url": "https://app.example.test/invoices/1001", "owner": "identity-a", "method": "GET"},
+			{"id": "invoice-1002", "url": "https://app.example.test/invoices/1002", "owner": "identity-b", "method": "HEAD"}
+		]
+	}`
+	manifest, err := Parse([]byte(oldManifest))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if len(manifest.Resources) != 2 {
+		t.Fatalf("resources = %d, want 2", len(manifest.Resources))
+	}
+	if manifest.Resources[0].URL != "https://app.example.test/invoices/1001" {
+		t.Fatalf("url = %q", manifest.Resources[0].URL)
+	}
+	if got := manifest.Resources[0].OwnerPrivilege; got != "" {
+		t.Fatalf("old manifest OwnerPrivilege = %q, want empty", got)
+	}
+	if got := manifest.Resources[0].OwnerPrivilege.Effective(); got != OwnerPrivilegePeer {
+		t.Fatalf("old manifest effective privilege = %q, want peer", got)
+	}
+	classification := Classify(Observation{
+		Method:                  manifest.Resources[0].Method,
+		OwnerAuthenticated:      true,
+		ComparisonAuthenticated: true,
+		OwnerStatus:             200,
+		ComparisonStatus:        200,
+		OwnerBody:               []byte("owner"),
+		ComparisonBody:          []byte("comparison"),
+	})
+	if classification != ClassificationCrossIdentityAccessSuspected {
+		t.Fatalf("classification = %q, want %q", classification, ClassificationCrossIdentityAccessSuspected)
 	}
 }
 

@@ -58,6 +58,41 @@ func TestClassify(t *testing.T) {
 			want:        ClassificationCrossIdentityAccessSuspected,
 		},
 		{
+			name:        "elevated different suspected",
+			observation: Observation{OwnerAuthenticated: true, ComparisonAuthenticated: true, Method: endpoint.MethodGET, OwnerPrivilege: OwnerPrivilegeElevated, OwnerStatus: 200, ComparisonStatus: 200, OwnerBody: []byte("owner"), ComparisonBody: []byte("other")},
+			want:        ClassificationVerticalPrivilegeEscalationSuspected,
+		},
+		{
+			name:        "elevated identical public",
+			observation: Observation{OwnerAuthenticated: true, ComparisonAuthenticated: true, Method: endpoint.MethodGET, OwnerPrivilege: OwnerPrivilegeElevated, OwnerStatus: 200, ComparisonStatus: 200, OwnerBody: []byte("same"), ComparisonBody: []byte("same")},
+			want:        ClassificationPublicResourceOrSharedAccess,
+		},
+		{
+			name:        "elevated head inconclusive",
+			observation: Observation{OwnerAuthenticated: true, ComparisonAuthenticated: true, Method: endpoint.MethodHEAD, OwnerPrivilege: OwnerPrivilegeElevated, OwnerStatus: 200, ComparisonStatus: 200},
+			want:        ClassificationInconclusive,
+		},
+		{
+			name:        "elevated truncated inconclusive",
+			observation: Observation{OwnerAuthenticated: true, ComparisonAuthenticated: true, Method: endpoint.MethodGET, OwnerPrivilege: OwnerPrivilegeElevated, OwnerStatus: 200, ComparisonStatus: 200, OwnerBody: []byte("owner"), ComparisonBody: []byte("other"), OwnerTruncated: true},
+			want:        ClassificationInconclusive,
+		},
+		{
+			name:        "elevated empty bodies inconclusive",
+			observation: Observation{OwnerAuthenticated: true, ComparisonAuthenticated: true, Method: endpoint.MethodGET, OwnerPrivilege: OwnerPrivilegeElevated, OwnerStatus: 200, ComparisonStatus: 200},
+			want:        ClassificationInconclusive,
+		},
+		{
+			name:        "owner denied comparison success is inconclusive",
+			observation: Observation{OwnerAuthenticated: true, ComparisonAuthenticated: true, Method: endpoint.MethodGET, OwnerStatus: 403, ComparisonStatus: 200, OwnerBody: []byte("denied"), ComparisonBody: []byte("comparison")},
+			want:        ClassificationInconclusive,
+		},
+		{
+			name:        "elevated owner denied comparison success is inconclusive",
+			observation: Observation{OwnerAuthenticated: true, ComparisonAuthenticated: true, Method: endpoint.MethodGET, OwnerPrivilege: OwnerPrivilegeElevated, OwnerStatus: 401, ComparisonStatus: 200, OwnerBody: []byte("denied"), ComparisonBody: []byte("comparison")},
+			want:        ClassificationInconclusive,
+		},
+		{
 			name:        "truncated inconclusive",
 			observation: Observation{OwnerAuthenticated: true, ComparisonAuthenticated: true, Method: endpoint.MethodGET, OwnerStatus: 200, ComparisonStatus: 200, OwnerBody: []byte("owner"), ComparisonBody: []byte("other"), OwnerTruncated: true},
 			want:        ClassificationInconclusive,
@@ -87,6 +122,7 @@ func TestClassificationValid(t *testing.T) {
 		ClassificationAccessDenied,
 		ClassificationOwnerAccessObserved,
 		ClassificationCrossIdentityAccessSuspected,
+		ClassificationVerticalPrivilegeEscalationSuspected,
 		ClassificationPublicResourceOrSharedAccess,
 		ClassificationAuthenticationIndeterminate,
 		ClassificationInconclusive,

@@ -11,13 +11,14 @@ import (
 type Classification string
 
 const (
-	ClassificationAccessDenied                 Classification = "access_denied"
-	ClassificationOwnerAccessObserved          Classification = "owner_access_observed"
-	ClassificationCrossIdentityAccessSuspected Classification = "cross_identity_access_suspected"
-	ClassificationPublicResourceOrSharedAccess Classification = "public_resource_or_shared_access"
-	ClassificationAuthenticationIndeterminate  Classification = "authentication_indeterminate"
-	ClassificationInconclusive                 Classification = "inconclusive"
-	ClassificationInsufficientEvidence         Classification = "insufficient_evidence"
+	ClassificationAccessDenied                         Classification = "access_denied"
+	ClassificationOwnerAccessObserved                  Classification = "owner_access_observed"
+	ClassificationCrossIdentityAccessSuspected         Classification = "cross_identity_access_suspected"
+	ClassificationVerticalPrivilegeEscalationSuspected Classification = "vertical_privilege_escalation_suspected"
+	ClassificationPublicResourceOrSharedAccess         Classification = "public_resource_or_shared_access"
+	ClassificationAuthenticationIndeterminate          Classification = "authentication_indeterminate"
+	ClassificationInconclusive                         Classification = "inconclusive"
+	ClassificationInsufficientEvidence                 Classification = "insufficient_evidence"
 )
 
 // Valid reports whether c is a known classification.
@@ -26,6 +27,7 @@ func (c Classification) Valid() bool {
 	case ClassificationAccessDenied,
 		ClassificationOwnerAccessObserved,
 		ClassificationCrossIdentityAccessSuspected,
+		ClassificationVerticalPrivilegeEscalationSuspected,
 		ClassificationPublicResourceOrSharedAccess,
 		ClassificationAuthenticationIndeterminate,
 		ClassificationInconclusive,
@@ -41,6 +43,7 @@ func (c Classification) Valid() bool {
 // never written into findings.
 type Observation struct {
 	Method                  endpoint.Method
+	OwnerPrivilege          OwnerPrivilege
 	OwnerStatus             int
 	ComparisonStatus        int
 	OwnerBody               []byte
@@ -56,13 +59,18 @@ type Observation struct {
 // Classify applies EndEye's conservative IDOR decision policy. A successful
 // status alone is never proof: identical bodies are treated as public/shared,
 // non-GET comparisons are inconclusive, and distinct successful bodies remain
-// only suspected cross-identity access.
+// only suspected cross-identity access. An elevated owner privilege labels the
+// same evidence vertical; a claimed owner denied while the other identity
+// succeeds is an inconclusive direction contradiction.
 func Classify(observation Observation) Classification {
 	if !observation.OwnerAuthenticated || !observation.ComparisonAuthenticated {
 		return ClassificationAuthenticationIndeterminate
 	}
 	if observation.OwnerError || observation.ComparisonError {
 		return ClassificationInsufficientEvidence
+	}
+	if denied(observation.OwnerStatus) && success(observation.ComparisonStatus) {
+		return ClassificationInconclusive
 	}
 	if denied(observation.OwnerStatus) || denied(observation.ComparisonStatus) {
 		return ClassificationAccessDenied
@@ -84,6 +92,9 @@ func Classify(observation Observation) Classification {
 	}
 	if bytes.Equal(observation.OwnerBody, observation.ComparisonBody) {
 		return ClassificationPublicResourceOrSharedAccess
+	}
+	if observation.OwnerPrivilege.Effective() == OwnerPrivilegeElevated {
+		return ClassificationVerticalPrivilegeEscalationSuspected
 	}
 	return ClassificationCrossIdentityAccessSuspected
 }
