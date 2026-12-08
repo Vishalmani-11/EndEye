@@ -49,11 +49,16 @@ type Checker struct {
 	clock        core.Clock
 }
 
-// Summary reports how many resources were evaluated and the observed state of
-// each identity. It contains no credentials or response bodies.
+// Summary reports comparison accounting and the observed state of each
+// identity. It contains no credentials or response bodies.
 type Summary struct {
+	// Comparisons is the number of resources for which both the owner and
+	// comparison requests were attempted.
 	Comparisons int
-	States      map[auth.Role]auth.State
+	// Evaluated is the number of manifest resources classified. It includes
+	// resources skipped because one or both identities were not authenticated.
+	Evaluated int
+	States    map[auth.Role]auth.State
 }
 
 // NewChecker builds two independent scope-enforcing clients, one per identity.
@@ -135,7 +140,7 @@ func (c *Checker) Close() {
 
 // Compare evaluates every listed resource exactly once. If either identity is
 // not authenticated, no resource requests are sent and each resource receives
-// an authentication_indeterminate finding.
+// an authentication_indeterminate finding; Summary.Comparisons stays zero.
 func (c *Checker) Compare(ctx context.Context, manifest Manifest) ([]findings.Finding, Summary, error) {
 	if c == nil {
 		return nil, Summary{}, errors.New("IDOR checker is nil")
@@ -166,6 +171,7 @@ func (c *Checker) Compare(ctx context.Context, manifest Manifest) ([]findings.Fi
 		if err := ctx.Err(); err != nil {
 			return nil, Summary{}, err
 		}
+		summary.Evaluated++
 		owner := resource.Owner.Role()
 		other := owner.Other()
 		observation := Observation{
@@ -182,6 +188,7 @@ func (c *Checker) Compare(ctx context.Context, manifest Manifest) ([]findings.Fi
 			if err := ctx.Err(); err != nil {
 				return nil, Summary{}, err
 			}
+			summary.Comparisons++
 			observation.OwnerStatus = ownerResponse.status
 			observation.OwnerBody = ownerResponse.body
 			observation.OwnerTruncated = ownerResponse.truncated
@@ -197,7 +204,6 @@ func (c *Checker) Compare(ctx context.Context, manifest Manifest) ([]findings.Fi
 			return nil, Summary{}, err
 		}
 		results = append(results, finding)
-		summary.Comparisons++
 	}
 	return results, summary, nil
 }

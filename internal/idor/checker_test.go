@@ -262,6 +262,173 @@ func TestCompareAuthenticationIndeterminateSkipsResources(t *testing.T) {
 	}
 }
 
+func TestCompareIndeterminateCountsOnlySentPairs(t *testing.T) {
+	var mu sync.Mutex
+	resourceRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/whoami" || r.URL.Path == "/login":
+			_, _ = w.Write([]byte("same"))
+		case strings.HasPrefix(r.URL.Path, "/resource/"):
+			mu.Lock()
+			resourceRequests++
+			mu.Unlock()
+			_, _ = w.Write([]byte("unexpected"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	base := server.URL + "/"
+	profile := auth.Profile{
+		Name:    "identity-a",
+		BaseURL: base,
+		AuthenticatedIndicator: auth.Indicator{
+			URL:          base + "whoami",
+			Status:       http.StatusOK,
+			BodyContains: "same",
+		},
+		UnauthenticatedIndicator: auth.Indicator{
+			URL:          base + "login",
+			Status:       http.StatusOK,
+			BodyContains: "same",
+		},
+		Cookies: []auth.SecretRef{{Name: "id", SecretEnv: "ID"}},
+	}
+	credentials, err := profile.Resolve(func(string) (string, bool) { return "A_SECRET", true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionA, err := auth.NewSession(auth.RoleA, profile, credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionB, err := auth.NewSession(auth.RoleB, profile, credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := testLabScope(t, server.URL)
+	checker := newTestChecker(t, manager, profile, profile, sessionA, sessionB)
+	manifest := Manifest{Resources: []Resource{
+		{ID: "one", URL: base + "resource/one", Owner: OwnerA, Method: endpoint.MethodGET},
+		{ID: "two", URL: base + "resource/two", Owner: OwnerA, Method: endpoint.MethodGET},
+		{ID: "three", URL: base + "resource/three", Owner: OwnerA, Method: endpoint.MethodGET},
+	}}
+	found, summary, err := checker.Compare(context.Background(), manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != len(manifest.Resources) {
+		t.Fatalf("findings = %d, want %d", len(found), len(manifest.Resources))
+	}
+	if summary.Comparisons != 0 {
+		t.Fatalf("comparisons = %d, want 0", summary.Comparisons)
+	}
+	if summary.Evaluated != len(manifest.Resources) {
+		t.Fatalf("evaluated = %d, want %d", summary.Evaluated, len(manifest.Resources))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if resourceRequests != 0 {
+		t.Fatalf("resource requests = %d, want 0", resourceRequests)
+	}
+}
+
+func TestCompareRejectsDuplicateURLManifest(t *testing.T) {
+	var mu sync.Mutex
+	resourceRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/whoami":
+			cookie, _ := r.Cookie("id")
+			if cookie != nil && (cookie.Value == "A_SECRET" || cookie.Value == "B_SECRET") {
+				_, _ = w.Write([]byte("welcome"))
+				return
+			}
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		case "/login":
+			if cookie, _ := r.Cookie("id"); cookie != nil && cookie.Value != "" {
+				_, _ = w.Write([]byte("already signed in"))
+				return
+			}
+			_, _ = w.Write([]byte("sign in"))
+		case "/resource/same":
+			mu.Lock()
+			resourceRequests++
+			mu.Unlock()
+			_, _ = w.Write([]byte("body"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	base := server.URL + "/"
+	sessionA, profileA := testSession(t, auth.RoleA, base, "A_SECRET", "A")
+	sessionB, profileB := testSession(t, auth.RoleB, base, "B_SECRET", "B")
+	manager := testLabScope(t, server.URL)
+	checker := newTestChecker(t, manager, profileA, profileB, sessionA, sessionB)
+	manifest := Manifest{Resources: []Resource{
+		{ID: "first", URL: base + "resource/same", Owner: OwnerA, Method: endpoint.MethodGET},
+		{ID: "second", URL: base + "resource/same", Owner: OwnerB, Method: endpoint.MethodGET},
+	}}
+	_, _, err := checker.Compare(context.Background(), manifest)
+	mu.Lock()
+	requests := resourceRequests
+	mu.Unlock()
+	if !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("Compare() error = %v, want ErrInvalidManifest (resource requests = %d)", err, requests)
+	}
+	if requests != 0 {
+		t.Fatalf("resource requests = %d, want 0", requests)
+	}
+}
+
+func TestFindingURLRetainsPathAndHashesManifestID(t *testing.T) {
+	const manifestID = "manifest-secret-id"
+	checker := &Checker{clock: fixedClock{now: idorTime}}
+	resource := Resource{
+		ID:     manifestID,
+		URL:    "https://app.example.test/objects/visible-42?token=secret",
+		Owner:  OwnerA,
+		Method: endpoint.MethodGET,
+	}
+	observation := Observation{
+		Method:                  endpoint.MethodGET,
+		OwnerAuthenticated:      true,
+		ComparisonAuthenticated: true,
+		OwnerStatus:             http.StatusOK,
+		ComparisonStatus:        http.StatusOK,
+		OwnerBody:               []byte("owner"),
+		ComparisonBody:          []byte("other"),
+	}
+	finding, err := checker.finding(resource, auth.RoleA, auth.RoleB, ClassificationCrossIdentityAccessSuspected, observation, map[auth.Role]auth.State{
+		auth.RoleA: auth.StateAuthenticated,
+		auth.RoleB: auth.StateAuthenticated,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(finding.URL, "/objects/visible-42") {
+		t.Fatalf("finding URL %q does not retain the resource path", finding.URL)
+	}
+	if strings.Contains(finding.URL, "token") || strings.Contains(finding.URL, "secret") {
+		t.Fatalf("finding URL %q retained query values", finding.URL)
+	}
+	if strings.Contains(finding.Title, manifestID) {
+		t.Fatalf("finding title %q leaked the raw manifest id", finding.Title)
+	}
+	for key, value := range finding.Evidence.Details {
+		if strings.Contains(value, manifestID) {
+			t.Fatalf("finding detail %q leaked the raw manifest id: %q", key, value)
+		}
+	}
+	if !strings.Contains(finding.Title, resourceFingerprint(manifestID)) {
+		t.Fatalf("finding title %q does not include the hashed resource fingerprint", finding.Title)
+	}
+}
+
 func TestCompareRejectsOutOfScopeManifest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

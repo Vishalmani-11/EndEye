@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 
 	"endeye/internal/auth"
@@ -60,7 +61,9 @@ type Manifest struct {
 	Resources []Resource `json:"resources"`
 }
 
-// LoadFile reads and parses a strict JSON resource manifest.
+// LoadFile reads, permission-checks, and parses a strict JSON resource
+// manifest. On platforms with Unix permission bits, group/other-readable
+// manifests are rejected.
 func LoadFile(filePath string) (Manifest, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -74,6 +77,9 @@ func LoadFile(filePath string) (Manifest, error) {
 	if !info.Mode().IsRegular() {
 		return Manifest{}, fmt.Errorf("%w: resource manifest must be a regular file", ErrInvalidManifest)
 	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return Manifest{}, fmt.Errorf("%w: resource manifest must not be readable by group or others", ErrInvalidManifest)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
 	if err != nil {
 		return Manifest{}, fmt.Errorf("read resource manifest: %w", err)
@@ -85,8 +91,8 @@ func LoadFile(filePath string) (Manifest, error) {
 }
 
 // Parse parses a strict JSON manifest. Unknown fields, trailing JSON values,
-// duplicate IDs, unsupported methods, and malformed URLs are rejected. The
-// returned manifest contains normalized URLs.
+// duplicate IDs, duplicate normalized URLs, unsupported methods, and malformed
+// URLs are rejected. The returned manifest contains normalized URLs.
 func Parse(data []byte) (Manifest, error) {
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
@@ -110,6 +116,7 @@ func (m Manifest) Normalize() (Manifest, error) {
 		return Manifest{}, fmt.Errorf("%w: too many resources", ErrInvalidManifest)
 	}
 	seen := make(map[string]struct{}, len(m.Resources))
+	seenURLs := make(map[string]string, len(m.Resources))
 	resources := make([]Resource, len(m.Resources))
 	for index, resource := range m.Resources {
 		if !validResourceID(resource.ID) {
@@ -133,6 +140,10 @@ func (m Manifest) Normalize() (Manifest, error) {
 			return Manifest{}, fmt.Errorf("%w: resource %d url is invalid", ErrInvalidManifest, index+1)
 		}
 		resource.URL = normalized
+		if previousID, exists := seenURLs[normalized]; exists {
+			return Manifest{}, fmt.Errorf("%w: resources %q and %q use the same normalized url", ErrInvalidManifest, previousID, resource.ID)
+		}
+		seenURLs[normalized] = resource.ID
 		resources[index] = resource
 	}
 	m.Resources = resources

@@ -2,6 +2,9 @@ package idor
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -49,6 +52,46 @@ func TestParseManifestRejectsUnsafeInput(t *testing.T) {
 				t.Fatalf("Parse() error = %v, want ErrInvalidManifest", err)
 			}
 		})
+	}
+}
+
+func TestParseManifestRejectsDuplicateNormalizedURLs(t *testing.T) {
+	_, err := Parse([]byte(`{
+		"resources": [
+			{"id": "first", "url": "https://app.example.test/objects/42", "owner": "identity-a", "method": "GET"},
+			{"id": "second", "url": "https://APP.EXAMPLE.TEST:443/objects/42", "owner": "identity-b", "method": "HEAD"}
+		]
+	}`))
+	if !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("Parse() error = %v, want ErrInvalidManifest", err)
+	}
+	for _, id := range []string{"first", "second"} {
+		if !strings.Contains(err.Error(), id) {
+			t.Fatalf("error %q does not name both resource ids", err)
+		}
+	}
+	if strings.Contains(err.Error(), "objects/42") {
+		t.Fatalf("error leaked the resource URL: %q", err)
+	}
+}
+
+func TestLoadFilePermissionCheck(t *testing.T) {
+	manifest := `{"resources":[{"id":"one","url":"https://app.example.test/one","owner":"identity-a","method":"GET"}]}`
+	path := filepath.Join(t.TempDir(), "resources.json")
+	if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFile(path); err != nil {
+		t.Fatalf("0600 manifest rejected: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFile(path); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("0644 manifest error = %v, want ErrInvalidManifest", err)
 	}
 }
 
