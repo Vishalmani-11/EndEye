@@ -80,6 +80,7 @@ type scanOutcome struct {
 	snapshot  endpoint.Snapshot
 	findings  []findings.Finding
 	idor      idorSummary
+	redirect  redirectSummary
 	realCrawl bool
 	modules   []string
 	colors    terminal.ColorMap
@@ -174,6 +175,13 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 	if idor != nil {
 		defer idor.Close()
 	}
+	redirectCheck, err := prepareRedirectCheck(cfg, manager, r.Version)
+	if err != nil {
+		return r.runtimeFailure(ctx, err)
+	}
+	if redirectCheck != nil {
+		defer redirectCheck.Close()
+	}
 
 	if err := ctx.Err(); err != nil {
 		return r.contextFailure(err)
@@ -212,6 +220,15 @@ func (r *Runner) execute(ctx context.Context, inv invocation) int {
 		if r.RealScan != nil {
 			r.RealScan(crawlResult, analysisResult, snapshot)
 		}
+	}
+
+	if redirectCheck != nil {
+		summary, found, checkErr := redirectCheck.Check(ctx, outcome.result.Findings, outcome.snapshot)
+		if checkErr != nil {
+			return r.runtimeFailure(ctx, checkErr)
+		}
+		outcome.redirect = summary
+		outcome.findings = append(outcome.findings, found...)
 	}
 
 	if idor != nil {

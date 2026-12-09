@@ -28,8 +28,12 @@ func writeSummary(w io.Writer, o scanOutcome) error {
 	var b bytes.Buffer
 
 	switch {
+	case o.cfg.Mode == core.ModeActive && o.idor.Ran && o.redirect.Ran:
+		b.WriteString("Crawl complete. Passive analysis, controlled IDOR comparison, and controlled redirect checks completed.\n")
 	case o.cfg.Mode == core.ModeActive && o.idor.Ran:
 		b.WriteString("Crawl complete. Passive analysis and controlled IDOR comparison completed.\n")
+	case o.cfg.Mode == core.ModeActive && o.redirect.Ran:
+		b.WriteString("Crawl complete. Passive analysis and controlled redirect checks completed.\n")
 	case o.cfg.Mode == core.ModeActive:
 		b.WriteString("Crawl complete. Passive analysis completed; no active checks executed.\n")
 	default:
@@ -65,6 +69,18 @@ func writeSummary(w io.Writer, o scanOutcome) error {
 		if o.idor.StateA != auth.StateAuthenticated || o.idor.StateB != auth.StateAuthenticated {
 			b.WriteString("IDOR note: authentication could not be established for at least one identity.\n")
 		}
+	}
+	if o.redirect.Ran {
+		fmt.Fprintf(&b, "Redirect checks performed: %d\n", o.redirect.Probes)
+		fmt.Fprintf(&b, "Redirect checks validated: %d\n", o.redirect.Validated)
+		fmt.Fprintf(&b, "Redirect checks inconclusive: %d\n", o.redirect.Inconclusive)
+		if o.redirect.Failed > 0 {
+			fmt.Fprintf(&b, "Redirect checks failed: %d\n", o.redirect.Failed)
+		}
+		if o.redirect.SkippedBudget > 0 {
+			fmt.Fprintf(&b, "Redirect checks skipped (budget): %d\n", o.redirect.SkippedBudget)
+		}
+		fmt.Fprintf(&b, "Redirect budget exhausted: %t\n", o.redirect.BudgetExhausted)
 	}
 
 	b.WriteString("\n")
@@ -220,8 +236,14 @@ func analysisStatusLine(o scanOutcome) string {
 	if o.cfg.Mode == core.ModePassive {
 		return "Analysis: passive M3 analyzers only"
 	}
+	if o.idor.Ran && o.redirect.Ran {
+		return "Analysis: passive analyzers plus controlled IDOR comparison and redirect marker probes; no payloads or state changes."
+	}
 	if o.idor.Ran {
 		return "Analysis: passive analyzers plus controlled IDOR comparison; no payloads or state changes."
+	}
+	if o.redirect.Ran {
+		return "Analysis: passive analyzers plus controlled redirect marker probes; no payloads or state changes."
 	}
 	return "Analysis: active mode requested; no active checks executed; passive analyzers only"
 }
@@ -370,8 +392,14 @@ func reportAuthSummary(summary idorSummary) string {
 
 func scanLimitations(o scanOutcome) string {
 	if o.cfg.Mode == core.ModeActive {
+		if o.idor.Ran && o.redirect.Ran {
+			return "Active mode is limited to the explicit IDOR comparison and controlled redirect marker probes; no payloads, form submission, JavaScript execution, or state-changing requests. Findings remain indicators unless a controlled check established them, and require human review."
+		}
 		if o.idor.Ran {
 			return "Active mode is limited to the explicit IDOR gate; no payloads, form submission, JavaScript execution, or state-changing requests. Findings remain indicators and require human review."
+		}
+		if o.redirect.Ran {
+			return "Active mode is limited to controlled redirect marker probes; no payloads, form submission, JavaScript execution, or state-changing requests. Findings remain indicators unless a controlled check established them, and require human review."
 		}
 		return "Active mode was requested but no active checks ran; passive analysis only, with no payloads, form submission, active validation, or JavaScript execution. Findings remain indicators and require human review."
 	}
