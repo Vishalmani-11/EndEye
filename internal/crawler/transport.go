@@ -184,6 +184,10 @@ func NewClient(opts ClientOptions) (*Client, error) {
 // Do enforces method, body, and scope policy before sending a request. The
 // scope is checked again on every redirect hop by checkRedirect.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
+	return c.do(req, nil)
+}
+
+func (c *Client) do(req *http.Request, _ *redirectProbeState) (*http.Response, error) {
 	if c == nil || c.client == nil || c.scope == nil {
 		return nil, ErrInvalidRequest
 	}
@@ -236,6 +240,18 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	}
 	if err := c.validateRequest(req); err != nil {
 		return err
+	}
+	if state := redirectProbeStateFrom(req.Context()); state != nil {
+		if req.Response == nil || req.Response.Request == nil ||
+			req.Response.Request.URL == nil {
+			return ErrInvalidRequest
+		}
+		state.observed = true
+		state.statusCode = req.Response.StatusCode
+		state.sourceURL = req.Response.Request.URL.String()
+		state.destination = req.URL.String()
+		state.inScope = c.scope.CheckURL(req.URL.String()) == nil
+		return http.ErrUseLastResponse
 	}
 	if err := c.scope.CheckURL(req.URL.String()); err != nil {
 		return fmt.Errorf("%w: %w", ErrBlockedRedirect, err)
