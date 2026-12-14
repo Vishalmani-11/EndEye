@@ -136,8 +136,10 @@ detect.
   addresses remain suppressed as before.
 - **Phone.** The value keeps its original formatting. A leading international
   `+` prefix, a parenthesized country/area code, or grouped digits separated by
-  space, hyphen, or dot is structural phone evidence and is reported without a
-  nearby label. A bare digit run is reported only when a phone label (`phone`,
+  space, hyphen, or dot is structural phone evidence. Four-part dotted values
+  without a `+` prefix or parentheses require a phone label; unlabeled values
+  such as `16.0.5517.1000` are treated as software build numbers and rejected.
+  A bare digit run is reported only when a phone label (`phone`,
   `telephone`, `tel`, `mobile`, `cell`, `call`, `whatsapp`, `fax`, `hotline`,
   `dial`) is on the same line immediately before it; unlabeled bare runs,
   year-led concatenations, and identifiers are rejected. The phone mask

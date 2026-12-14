@@ -558,6 +558,13 @@ func validPhone(value, text string, start, end int) bool {
 	if hasParen {
 		return len(digits) >= 10
 	}
+	// Four-part dotted values without a plus or parentheses are too easy to
+	// confuse with software build numbers such as 16.0.5517.1000. Require an
+	// explicit phone label for this shape; ordinary three-part numbers remain
+	// structural phone evidence.
+	if !labeled && isFourPartDotted(value, groups) {
+		return false
+	}
 	if len(groups) == 0 || isYearGroup(groups[0]) {
 		return false
 	}
@@ -629,6 +636,13 @@ func isPhoneTokenRune(r rune) bool {
 
 func phoneGroups(value string) []string {
 	return strings.FieldsFunc(value, func(r rune) bool { return r < '0' || r > '9' })
+}
+
+// isFourPartDotted reports whether value has four numeric groups separated by
+// three dots. Unlabeled values of this shape are treated as version or build
+// strings rather than phones.
+func isFourPartDotted(value string, groups []string) bool {
+	return len(groups) == 4 && strings.Count(value, ".") == 3
 }
 
 func isYearGroup(group string) bool {

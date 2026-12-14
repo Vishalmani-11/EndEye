@@ -25,6 +25,18 @@ Consequences:
 - `misconfig` is opt-in because it adds server-configuration findings; the
   `all` selector includes it.
 
+## Phone detection for four-part dotted values (2026-12-14)
+
+Four-part dotted numeric strings such as `16.0.5517.1000` are common software
+build numbers. The phone detector previously treated them as structural phone
+evidence, producing false positives on version/build text.
+
+Decision: an unlabeled four-part dotted value without a leading `+` or
+parentheses now requires an explicit phone label; otherwise it is rejected.
+Three-part dotted numbers and labeled or `+`/parenthesized values remain
+supported. This is intentionally conservative and may miss unlabeled
+four-part international numbers such as `1.800.555.0199`.
+
 ## Redirect control probe accounting (2026-12-14)
 
 A single marker reflection can be coincidental, so the active redirect check
