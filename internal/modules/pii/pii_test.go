@@ -404,10 +404,10 @@ func TestUnmaskedMatchesExposeOnlyReportableValues(t *testing.T) {
 func TestEmailDoesNotCrossHTMLGaps(t *testing.T) {
 	// The copyright year and the real address are separated by tags,
 	// whitespace, and prose. The raw-byte matcher must never join them into a
-	// synthetic 2026@sensemeindia.com token.
+	// synthetic 2026@example-shop.test token.
 	body := []byte(`<html><body>` +
 		`<p>&copy; 2026 Company</p>` +
-		`<p>Contact us at <a href="mailto:contact@sensemeindia.com">contact@sensemeindia.com</a>.</p>` +
+		`<p>Contact us at <a href="mailto:contact@example-shop.test">contact@example-shop.test</a>.</p>` +
 		`</body></html>`)
 	matches := AnalyzeBody(body, "")
 	if len(matches) != 1 || matches[0].Category != CategoryEmail || !matches[0].Suppressed ||
@@ -427,9 +427,9 @@ func TestEmailRejectsYearLikeToken(t *testing.T) {
 	// contact address. It appears as URL userinfo, not as a standalone email.
 	body := []byte(`<html><body>` +
 		`<p>&copy; 2026 Company</p>` +
-		`<p>Contact us at contact@sensemeindia.com.</p>` +
+		`<p>Contact us at contact@example-shop.test.</p>` +
 		`<div>` + strings.Repeat("archive ", 40) + `</div>` +
-		`<p><a href="https://2026@sensemeindia.com/archive">archive</a></p>` +
+		`<p><a href="https://2026@example-shop.test/archive">archive</a></p>` +
 		`</body></html>`)
 	for _, match := range AnalyzeBody(body, "") {
 		if match.Category == CategoryEmail && match.Sample == "2***@s***.com" {
@@ -437,7 +437,7 @@ func TestEmailRejectsYearLikeToken(t *testing.T) {
 		}
 	}
 	for _, match := range UnmaskedMatches(body, "") {
-		if match.Value == "2026@sensemeindia.com" {
+		if match.Value == "2026@example-shop.test" {
 			t.Fatalf("year-like URL userinfo exposed unmasked: %+v", match)
 		}
 	}
@@ -456,10 +456,10 @@ func TestEmailTokenBoundaries(t *testing.T) {
 		{"trailing identifier", `<p>alice@example.com_logo</p>`, false},
 		{"trailing path suffix", `<p>alice@example.com-foo</p>`, false},
 		{"prefixed unicode letter", `<p>éalice@example.com</p>`, false},
-		{"url userinfo", `<p>https://2026@sensemeindia.com/</p>`, false},
-		{"url userinfo with letters", `<p>https://alice@sensemeindia.com/</p>`, false},
-		{"url credentials", `<p>https://user:pass@sensemeindia.com/</p>`, false},
-		{"year local part", `<p>2026@sensemeindia.com</p>`, false},
+		{"url userinfo", `<p>https://2026@example-shop.test/</p>`, false},
+		{"url userinfo with letters", `<p>https://alice@example-shop.test/</p>`, false},
+		{"url credentials", `<p>https://user:pass@example-shop.test/</p>`, false},
+		{"year local part", `<p>2026@example-shop.test</p>`, false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -544,10 +544,10 @@ func TestMultipleEmailsAreDetectedIndependently(t *testing.T) {
 func TestRegressionEmailYearAndContact(t *testing.T) {
 	body := []byte(`<html><body>` +
 		`<p>&copy; 2026 Company</p>` +
-		`<p>Contact us at contact@sensemeindia.com</p>` +
+		`<p>Contact us at contact@example-shop.test</p>` +
 		`<div>` + strings.Repeat("archive ", 40) + `</div>` +
-		`<p>Profile: alice@sensemeindia.com</p>` +
-		`<p><a href="https://2026@sensemeindia.com/archive">archive</a></p>` +
+		`<p>Profile: alice@example-shop.test</p>` +
+		`<p><a href="https://2026@example-shop.test/archive">archive</a></p>` +
 		`</body></html>`)
 
 	var emails []Match
@@ -566,10 +566,10 @@ func TestRegressionEmailYearAndContact(t *testing.T) {
 	if len(unmasked) != 1 {
 		t.Fatalf("unmasked = %+v, want only the reportable profile email", unmasked)
 	}
-	if unmasked[0].Value != "alice@sensemeindia.com" {
-		t.Fatalf("unmasked email value = %q, want alice@sensemeindia.com", unmasked[0].Value)
+	if unmasked[0].Value != "alice@example-shop.test" {
+		t.Fatalf("unmasked email value = %q, want alice@example-shop.test", unmasked[0].Value)
 	}
-	if unmasked[0].Value == "2026@sensemeindia.com" || unmasked[0].Match.Sample == "2***@s***.com" {
+	if unmasked[0].Value == "2026@example-shop.test" || unmasked[0].Match.Sample == "2***@s***.com" {
 		t.Fatalf("year-like token was reported as an email: %+v", unmasked[0])
 	}
 }
@@ -672,9 +672,9 @@ func TestEmailRFCReasonableStructure(t *testing.T) {
 		"alice@example",
 		"alice@@example.com",
 		"alice@exa mple.com",
-		"2026@sensemeindia.com",
+		"2026@example-shop.test",
 		"https://alice@example.com/",
-		"https://2026@sensemeindia.com/",
+		"https://2026@example-shop.test/",
 		"alice@example.com2",
 		"alice@example.com_logo",
 		"éalice@example.com",

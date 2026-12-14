@@ -156,9 +156,9 @@ func generateHarnessCase(rng *rand.Rand, index int) harnessCase {
 		segments = append(segments, "Price $19.99 SKU-2026-0042 Product ID 99887766")
 	case 3: // adversarial email cross-token cases
 		segments = append(segments, "© 2026 Company")
-		segments = append(segments, `<a href="https://2026@sensemeindia.com/archive">archive</a>`)
-		segments = append(segments, `<span>2026</span><span>@sensemeindia.com</span>`)
-		email := "alice@sensemeindia.com"
+		segments = append(segments, `<a href="https://2026@example-shop.test/archive">archive</a>`)
+		segments = append(segments, `<span>2026</span><span>@example-shop.test</span>`)
+		email := "alice@example-shop.test"
 		segments = append(segments, "Profile: "+email)
 		tc.emails[email] = email
 		segments = append(segments, "Archive 2026")
@@ -167,7 +167,7 @@ func generateHarnessCase(rng *rand.Rand, index int) harnessCase {
 		segments = append(segments, "Company cardboard Japanese 4111111111111111")
 		segments = append(segments, "Unlabeled 9150870543 and 2026 91508 70543 and 3782 822463 10005")
 		segments = append(segments, "Version-like 1.2.3.4.5.6.7.8.9.10")
-		segments = append(segments, "alice@example.com2 alice@example.com_logo 2026@sensemeindia.com")
+		segments = append(segments, "alice@example.com2 alice@example.com_logo 2026@example-shop.test")
 		segments = append(segments, `alice<span>@</span>example.com bob&#64;example.com carol@example&#46;com`)
 	case 5: // phone cross-token cases plus one genuine formatted phone
 		segments = append(segments, "Phone: 2026 91508 70543")
