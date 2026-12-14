@@ -2,6 +2,8 @@
 
 EndEye is a command-line web attack-surface reconnaissance tool for authorized security testing. It crawls a target, records endpoints, forms, parameters, and JavaScript references, and runs passive analyzers for common bug classes. It also includes one controlled active validator: an open-redirect check that sends a candidate probe and a distinct control probe, and marks a finding `validated` only when the control confirms that the parameter actually controls the redirect. EndEye is intended for security researchers, AppSec reviewers, and bug-bounty hunters working within a defined scope. It is **not** an automatic vulnerability scanner that proves exploits: most results are leads for manual verification, not proof of a vulnerability.
 
+<img width="881" height="210" alt="EndEye Banner" src="images/Endeye.png" />
+
 ## Authorized use only
 
 EndEye sends real HTTP requests. Run it only against systems you own or have explicit written permission to test.
@@ -18,6 +20,7 @@ From the repository root:
 go build -trimpath -o endeye ./cmd/endeye
 ./endeye --help
 ```
+<img width="800" height="550" alt="EndEye Help Output" src="images/Endeye_help.png" />
 
 A passive scan needs only a URL:
 
