@@ -1,14 +1,17 @@
 # EndEye Architecture
 
-Status: **Milestone 4**. This document describes the contracts and boundaries
-already implemented, plus the constraints later milestones must satisfy.
-Milestones 1-2 provide configuration, scope/SSRF enforcement, a bounded
-crawler, and HTML/form discovery. Milestone 3 adds a bounded observation
-handoff, static-only JavaScript analysis, six registered passive analyzers, and
-deterministic finding deduplication. Milestone 4 adds strict auth profiles,
-fully isolated identity sessions, authentication-state classification, an
-explicit resource manifest, and a fail-closed IDOR comparison phase. It has no
-automatic login, payloads, state-changing requests, or report writers.
+Status: **Milestone 5 partial (redirect validation only)**. This document
+describes the contracts and boundaries already implemented, plus the
+constraints later milestones must satisfy. Milestones 1-2 provide configuration,
+scope/SSRF enforcement, a bounded crawler, and HTML/form discovery. Milestone 3
+adds a bounded observation handoff, static-only JavaScript analysis, six
+registered passive analyzers, and deterministic finding deduplication.
+Milestone 4 adds strict auth profiles, fully isolated identity sessions,
+authentication-state classification, an explicit resource manifest, and a
+fail-closed IDOR comparison phase. Milestone 5 adds a no-follow redirect probe
+and one directly wired redirect-validation check with a two-marker control.
+XSS marker, CSRF active validation, and a shared validation framework are not
+implemented.
 
 ## Design goals
 
@@ -47,6 +50,9 @@ cmd/endeye
        -> internal/idor
             -> internal/auth, internal/core, internal/crawler,
                internal/endpoint, internal/findings
+       -> internal/redirectcheck
+            -> internal/core, internal/crawler, internal/endpoint,
+               internal/findings, internal/redact
 
 internal/core
   -> internal/endpoint
@@ -80,9 +86,10 @@ can consume bounded responses and scripts without importing the crawler or
 holding a live HTTP response.
 
 The `reporting` package is a real JSON/HTML writer with atomic, private file
-output. `storage` remains a package-documentation placeholder. `internal/auth`
-and `internal/idor` are real Milestone 4 packages. `internal/validation` is
-scaffold only, not wired into the CLI.
+output. `storage` remains a package-documentation placeholder. `internal/auth`,
+`internal/idor`, and `internal/redirectcheck` are real active packages. The
+unused `internal/validation` scaffold was deleted; there is no generic active
+module registry or shared validation framework.
 
 ## Core contracts
 
@@ -715,25 +722,87 @@ already cover every path and remain permissive.
 | 11. Identity isolation | Separate cookie jars, header sets, clients, and request state per role; no sharing | `TestSessionIsolation`, `TestSessionApplyCopiesHeaders`, `TestClientCookieJarsAreIsolated`, `TestCompareClassificationsAndIsolation` |
 | 12. Auth classification | Conflicting indicators yield indeterminate; rejected probe + unauth indicator yields expired; probe failures fail closed | `TestClassify`, `TestEvaluate`, `TestEvaluateUnauthenticatedAndConflicting`, `FuzzClassifyAuthentication` |
 
-## Hard-rule enforcement map (Milestone 5)
+## Active validation (Milestone 5, partial)
 
-| Rule | M5 enforcement | Tests |
+M5 is closed for now. The only active validation feature is the redirect check.
+There is no `internal/validation` package, no production implementation of
+`core.ActiveModule`, and no shared validation framework. The feature is directly
+wired in `internal/cli/redirect.go`, following the existing IDOR pattern.
+
+### Redirect probe transport
+
+`(*crawler.Client).DoRedirectProbe` opts one request into redirect capture. It
+uses the same `do` path and hardened transport as `Do`, but `checkRedirect`
+returns `http.ErrUseLastResponse` on the first followable `3xx`. The probe
+therefore records the status and destination without following the redirect.
+It never resolves or dials the destination, whether the destination is in scope
+or out of scope. The default `Do` path does not set the probe state and keeps
+its existing follow-in-scope/block-out-of-scope behavior.
+
+The typed result exposes `Observed`, `StatusCode`, `SourceURL`,
+`DestinationOrigin`, `InScope`, and an in-memory `LocationForMatching()`. The
+full destination is intentionally unexported and must never be logged or copied
+into evidence.
+
+### Redirect check
+
+`internal/redirectcheck` reconstructs candidates only from passive redirect
+findings whose URL and parameter are present in the observed endpoint snapshot.
+It never invents an endpoint or parameter and never mutates the passive
+finding.
+
+A candidate is validated only after two probes:
+
+1. A first probe sets the parameter to a fresh synthetic marker and must observe
+   a redirect to a changed origin whose destination contains that marker.
+2. A control probe sets the same parameter to a distinct second marker and must
+   observe a redirect to a changed origin that contains the second marker and
+   does not contain the first.
+
+A fixed destination that coincidentally contains marker A, or an accumulating
+destination that contains both markers, is `Inconclusive`, not `validated`.
+Control-stage refusals are counted in `Result.CouldNotConfirm`, a subset of
+`Result.Inconclusive`; `Result.Failed` remains reserved for first-probe build or
+transport errors. `Result.Probes` counts both probes, and `Result.ControlProbes`
+is the control subset.
+
+### Gate, budget, and evidence
+
+- The check runs only when the run is active, the scope returns
+  `ActiveAllowed()`, and `redirect` is selected. Otherwise `prepareRedirectCheck`
+  returns `nil, nil` and the passive path is unchanged.
+- `MaxRequests` caps actual `DoRedirectProbe` calls, including control probes.
+  Budget exhaustion before a control probe leaves the candidate `Inconclusive`
+  and sets `BudgetExhausted`; candidates that receive no probe are counted in
+  `SkippedBudget`.
+- Findings contain destination origins only. Full destination paths, queries,
+  raw `Location` headers, cookies, and secrets are not written to findings,
+  terminal output, logs, or reports.
+- The terminal summary prints performed, validated, inconclusive, failed,
+  skipped-budget, and budget-exhausted counts. `ControlProbes` and
+  `CouldNotConfirm` are exposed on `Result` but are not separately printed.
+
+### Explicitly not built
+
+- XSS marker module: no marker/payload module, wordlist, context parser, or
+  `--xss-*` option exists.
+- CSRF active validation: no state-changing request path exists; the transport
+  still permits only GET/HEAD/OPTIONS with no body.
+- Shared validation framework: the deleted scaffold was not replaced. A second
+  active feature should follow the direct-wiring pattern before any extraction
+  is considered.
+
+| Requirement | Reality | Tests |
 | --- | --- | --- |
-| 1. Active validation gate | `--active` + scope `allow_active: true` + explicit module selection + policy budgets; fail closed if any condition missing | `TestActiveGateRequiresExplicitFlag`, `TestActiveGateRequiresScope`, `TestActiveGateRequiresModule`, `TestActiveGatePolicyBudgets` |
-| 2. Safe methods only | Active modules use transport client; POST/PUT/PATCH/DELETE rejected; only GET/HEAD/OPTIONS allowed | `TestActiveMethodsGetHeadOptions`, `TestActiveRejectsPostPutPatchDelete` |
-| 3. Scope enforcement | Every active request checked by `scope.CheckURL()`; out-of-scope targets refused; redirect scope enforcement | `TestActiveScopeEnforcement`, `TestActiveRedirectScope` |
-| 4. Rate limit enforcement | Global rate limiter (`golang.org/x/time/rate`); per-module budget caps; exceeded budget stops validation | `TestActiveRateLimit`, `TestActiveBudgetExceeded` |
-| 5. Response size enforcement | `MaxBodyBytes` cap per request; truncation reported; no raw body retention | `TestActiveBodySize`, `TestActiveTruncation` |
-| 6. No state-changing requests | Active modules must not use POST/PUT/PATCH/DELETE; transport enforces method allowlist | `TestActiveNoStateChanging` |
-| 7. Evidence redaction | All finding evidence passes through `internal/redact`; no raw bodies, credentials, cookies, PII | `TestActiveRedaction`, `TestFindingRedaction` |
-| 8. No validated without evidence | `findings.Validate()` requires non-empty structured evidence for `StatusValidated`; active modules must provide evidence | `TestActiveValidatedRequiresEvidence` |
-| 9. Finding classifications | `StatusPotential`/`StatusSuspected`/`StatusValidatedInLab` distinct; `validated_in_lab` only in isolated fixtures | `TestActiveClassifications` |
-| 10. Payload wordlist safety | Not implemented; scaffold only, not wired | — |
-| 11. XSS reflection classification | `reflection_observed`/`contextually_encoded`/`potentially_unsafe_reflection`/`dom_source_sink_suspected`/`validated_in_lab`/`inconclusive`/`insufficient_evidence` | `TestXSSReflection`, `TestXSSContext`, `TestXSSDOM` |
-| 12. SQLi passive indicators only | Error indicators / type conversion observations for ordinary targets; fixture-only controlled validation | `TestSQLiPassiveIndicators`, `TestSQLiFixtureOnly` |
-| 13. Open redirect classification | `observed_redirect`/`same_origin_redirect`/`external_redirect`/`validated_in_lab`/`inconclusive`/`insufficient_evidence`; no browser navigation | `TestOpenRedirectObserved`, `TestOpenRedirectSameOrigin`, `TestOpenRedirectExternal` |
-| 14. CSRF classification | `token_absent`/`token_present`/`samesite_strict`/`samesite_lax`/`inconclusive`/`insufficient_evidence`; never claim exploitability from token absence | `TestCSRFTokenAbsent`, `TestCSRFTokenPresent`, `TestCSRFNoExploitClaim` |
-| 14. SSRF protection | Ordinary targets: passive indicators only, no cloud metadata, no loopback/private; isolated fixtures only | `TestSSRFOrdinaryRejection`, `TestSSRFixtureAcceptance` |
+| Active gate | `--active` + `allow_active: true` + `redirect` selected; no-op otherwise | `TestRedirectCheckGate`, `TestRedirectCheckPassiveRunNeverProbes`, `TestRedirectCheckPassiveSummaryUnchanged` |
+| Shared transport and safe methods | Probes use the one crawler client; GET/HEAD/OPTIONS only; no bodies | `TestClientRedirectProbeDefaultDoUnchanged`, `TestClientRejectsUnsafeRequests` |
+| Scope and DNS safety | Initial URL scope-checked; destination never resolved | `TestClientRedirectProbeInitialOutOfScope`, `TestClientRedirectProbeDoesNotResolveDestination`, `TestClientRedirectProbeProxyNoResolution` |
+| No destination contact | Neither in-scope nor out-of-scope destination is fetched | `TestClientRedirectProbeDoesNotFollowInScope`, `TestClientRedirectProbeObservesOutOfScope`, `TestClientRedirectProbeStopsAtFirstHop` |
+| Two-marker confirmation | Distinct first/control markers; changed origin; second present, first absent | `TestCheckValidatedMarkerReflection`, `TestCheckRejectsCoincidentalFixedDestinationMarker`, `TestCheckRejectsControlDestinationContainingBothMarkers` |
+| Request budget | Actual probes including controls; skip and control-failure accounting | `TestCheckBudgetCapsActualProbeCalls`, `TestCheckControlProbeBudgetExhaustionIsInconclusive`, `TestCheckControlProbeFailureIsCouldNotConfirm` |
+| Passive immutability | Passive findings deep-compared before/after | `TestCheckValidatedMarkerReflection`, `TestCheckRejectsCoincidentalFixedDestinationMarker`, `TestCheckInconclusiveWithoutMarkerReflection` |
+| Evidence redaction | Origin only; no path/query/raw `Location`/secret | `TestCheckRedactionKeepsOnlyDestinationOrigin`, `TestClientRedirectProbeRedaction`, `TestClientRedirectProbeMalformedLocation`, `TestRedirectCheckErrorTextDoesNotLeakDestination` |
+| CLI wiring | Validated finding and summary on a local fixture | `TestRedirectCheckWiringProducesValidatedFinding`, `TestRedirectSummaryReportsBudgetExhaustion` |
 
 ## CLI and exit behavior
 
@@ -845,10 +914,14 @@ confusion with `-vul`.
 
 ## Future pipeline constraints
 
-The M6 report path applies centralized redaction to JSON/HTML and writes
-atomically with 0600 permissions. Future active validation must still use only
-approved redirect destinations and benign markers, and may not reuse passive
-findings as proof.
+The M5 redirect check is the current active-validation precedent: it is a
+separate, explicitly gated phase directly wired into the CLI, it uses the
+shared transport's `DoRedirectProbe`, it charges its own actual-request budget,
+and it records only a destination origin. It does not use
+`approved_redirect_target` and does not contact the reported destination.
+Future active validation must keep the same shape: separate from passive
+analysis, charged per actual request, redacted at construction, and never
+treating a passive finding as proof.
 
 The crawler's endpoint registry and bounded observations remain the hand-off
 point for passive analysis. Analyzers receive an immutable endpoint snapshot

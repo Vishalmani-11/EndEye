@@ -135,36 +135,67 @@ submission, account creation, password guessing, token refresh, form
 submission, state-changing requests, resource-ID enumeration, active XSS/SQLi/
 SSRF/CSRF/command-injection payloads, brute forcing, and M6 report writing.
 
-## Milestone 5 - scaffold only (not implemented)
+## M5 - active validation (partial, closed for now)
 
-Only the container for active validation exists. It is not wired into the CLI,
-and no active module is registered.
+Status: closed for now. M5 delivered the redirect probe transport and one
+directly wired redirect-validation check. XSS marker and CSRF active checks
+were explicitly descoped. There is no generic validation framework:
+`internal/validation` was deleted in `1f45c80`.
 
-Present in the tree:
+Built:
 
-- `internal/core/contracts.go` defines the `Module` and `ActiveModule`
-  interfaces.
-- `internal/validation` defines `Policy`, `DefaultPolicy`, `Validator`,
-  `NewValidator`, `Register`, `Modules`, and `ValidateActiveModule`, with unit
-  tests for the container, policy validation, registration, and error paths.
-  `ValidateActiveModule` returns no findings when no module is registered.
-- `internal/modules/modules.go` registers only the six passive M3 analyzers:
-  xss, csrf, iac, gdpr, pii, and redirect.
+- `internal/crawler.Client.DoRedirectProbe` sends one request through the
+  shared hardened transport, captures the first followable `3xx` status and
+  `Location`, and never follows or contacts the destination, in scope or out
+  of scope. It is a per-request opt-in; default `Do` behavior is unchanged.
+- `internal/redirectcheck` reconstructs candidates only from passive redirect
+  findings plus already-observed endpoints. It sends a synthetic marker to the
+  candidate parameter, then a second distinct-marker control probe before it
+  can emit a `validated` finding. The control must redirect to a changed
+  origin, contain the second marker, and not contain the first.
+- The check is directly wired in `internal/cli/redirect.go` with the same
+  explicit gate pattern as IDOR: `--active`, `allow_active: true`, and the
+  `redirect` module selected. Passive or unselected runs return `nil` and are
+  unchanged.
+- The budget counts actual probe calls, including control probes. `Result`
+  reports `Probes`, `ControlProbes`, `Validated`, `Inconclusive`,
+  `CouldNotConfirm`, `Failed`, `SkippedBudget`, and `BudgetExhausted`.
+  `CouldNotConfirm` is a subset of `Inconclusive` for control-stage failures.
+- Evidence records destination origins only; marker values are synthetic, and
+  full destination paths, queries, raw `Location` values, cookies, and secrets
+  are not written to findings, terminal output, or reports.
+- Tests use local `httptest` fixtures only and cover the fresh, coincidental,
+  accumulating-echo, budget, control-error, redaction, and passive-mutation
+  cases. A final local loopback smoke fixture produced a validated finding and
+  recorded zero requests to the redirect destination.
 
-Not implemented, contrary to what this file previously claimed:
+Explicitly descoped:
 
-- No XSS, SQLi, SSRF, or CSRF active validation module exists.
-- No active module is registered, selected, or reachable from the CLI.
-- No `--xss-wordlist`, `--xss-context`, or `--xss-max-tests` flag exists, and
-  there is no payload or wordlist parser.
-- Passive XSS remains the M3 reflection and static DOM analyzer; it sends no
-  payloads and never submits forms.
-- No analyzer emits a validated finding. Passive analysis rejects one, and no
-  active module exists to produce one.
-- This milestone contains no reporting work.
+- **XSS marker module: not built.** No marker/payload module, wordlist,
+  context parser, `--xss-wordlist`, `--xss-context`, or `--xss-max-tests` flag
+  exists. Passive XSS remains the M3 reflection and static DOM analyzer.
+- **CSRF active check: not built.** Proving CSRF requires a state-changing
+  request, which the transport forbids and this milestone did not add.
+- **Shared validation framework: not built, by decision.** If a second active
+  feature is ever added, follow the direct-wiring pattern used by IDOR and the
+  redirect check rather than reviving the deleted generic scaffold. Revisit a
+  shared abstraction only after two real consumers make the duplication
+  concrete.
 
-The code evidence for these statements is recorded in `docs/M38_AUDIT.md`
-(F9).
+Acceptance:
+
+| ID | Result | Evidence |
+| --- | --- | --- |
+| A1 | PASS | `internal/validation` is absent; zero Go imports or references. Deleted by `1f45c80` (`docs/M5_VALIDATOR_REPLACEMENT_NOTE.md`). Historical audit/design documents still mention the deleted package by name. |
+| A2 | PASS | `TestClientRedirectProbeObservesOutOfScope`, `TestClientRedirectProbeDoesNotFollowInScope`, `TestClientRedirectProbeDoesNotResolveDestination`, `TestClientRedirectProbeProxyNoResolution`, `TestClientRedirectProbeStopsAtFirstHop`. Destination hit counters are zero; recording resolvers observe zero destination DNS lookups. |
+| A3 | PASS | `TestClientRedirectProbeDefaultDoUnchanged` plus `TestClientRejectsUnsafeRequests`, `TestClientScopeAndUserAgent`, `TestClientRedirectPolicy`, `TestClientDoesNotFetchOutOfScopeRedirect`, `TestClientDialTimeSSRF`, `TestClientProxyPreflightValidation`, `TestClientTLSVerification`, `TestClientTimeout`, `TestClientContextCanceled`, and IDOR `TestCompareClassificationsAndIsolation`. Diff against `eae941e`: `crawler.go`, `internal/idor`, `internal/analysis`, `internal/endpoint`, and `internal/findings` are unchanged; `transport.go` has a 16-line additive probe-state hook, and default `Do` behavior is unchanged. |
+| A4 | PASS | `TestRedirectCheckGate` covers passive no-op, unselected no-op, disallowed-scope rejection, and the allowed run. `TestRedirectCheckPassiveRunNeverProbes` and `TestRedirectCheckPassiveSummaryUnchanged` cover the passive path. |
+| A5 | PASS | `TestCheckValidatedMarkerReflection`, `TestCheckRejectsCoincidentalFixedDestinationMarker`, and `TestCheckInconclusiveWithoutMarkerReflection` deep-compare the passive finding before and after; the check only appends new findings. |
+| A6 | PASS | `TestCheckValidatedMarkerReflection` proves the positive two-marker path. `TestCheckRejectsCoincidentalFixedDestinationMarker` rejects a fixed destination containing marker A only. `TestCheckRejectsControlDestinationContainingBothMarkers` rejects an accumulating echo. |
+| A7 | PASS | `TestCheckBudgetCapsActualProbeCalls` proves 2 validated candidates consume 4 probes (2 controls) and 3 are skipped. `TestCheckControlProbeBudgetExhaustionIsInconclusive` proves a first probe can be admitted while the control is refused, yielding `Inconclusive` + `CouldNotConfirm` and `BudgetExhausted`. `TestCheckControlProbeFailureIsCouldNotConfirm` covers control errors. |
+| A8 | PASS | `TestCheckRedactionKeepsOnlyDestinationOrigin`, `TestClientRedirectProbeRedaction`, `TestClientRedirectProbeMalformedLocation`, `TestRedirectCheckErrorTextDoesNotLeakDestination`, and `TestRedirectCheckWiringProducesValidatedFinding` prove destination paths/queries, raw `Location`, and fixture secrets stay out of findings, errors, and terminal output. |
+| A9 | PASS (descoped) | XSS marker module and CSRF active check are explicitly not built, not broken. No XSS marker flags or code exist; passive XSS/CSRF analyzers are unchanged. |
+| A10 | PASS | `gofmt -l .`, `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`, and `go build -trimpath -o endeye ./cmd/endeye` all pass. No new failures versus the `docs/M5_AUDIT.md` baseline; the package-list differences are the intentional removal of `internal/validation` and the new `internal/redirectcheck`. |
 
 ## Milestone 3 - complete
 
@@ -396,11 +427,24 @@ CLI smoke tests with a local Python `http.server` fixture confirmed:
 
 ## Known limitations
 
-- **Findings are indicators, not proof.** Nothing is `validated` in M4.
-  Reflection, token absence, DOM sinks, PII patterns, redirect indicators, and
-  IDOR comparisons all require human review or a later active milestone.
-- **No active exploit payloads or state-changing requests.** `--active` enables
-  only the controlled IDOR comparison, and only behind the complete gate.
+- **Findings are indicators unless a controlled check validated them.** M4
+  findings and the passive redirect lead are not proof. The M5 redirect check
+  can emit `validated` only after two distinct-marker probes, but it still
+  observes only the `Location` header and origin. Reflection, token absence,
+  DOM sinks, PII patterns, redirect indicators, and IDOR comparisons otherwise
+  require human review.
+- **Active validation is redirect-only.** `--active` enables the controlled
+  redirect check and the M4 IDOR comparison when their gates and selections are
+  satisfied. It does not submit forms, send exploit payloads, or perform
+  state-changing requests.
+- **Redirect validation does not follow or contact the destination.** It proves
+  that the parameter controls a redirect `Location`, not what the destination
+  serves or how a browser behaves. Full destination paths and queries are
+  withheld from evidence.
+- **The terminal redirect summary omits control-only counters.** It prints
+  performed, validated, inconclusive, failed, skipped-budget, and
+  budget-exhausted. `Result.ControlProbes` and `Result.CouldNotConfirm` are
+  available to callers and tests but are not separately printed.
 - **Reports are JSON, HTML, or TXT.** `-O`/`--output` selects the format from
   the extension after a real crawl. All three include the endpoint inventory
   when one is supplied, and are written atomically with `0600` permissions.
@@ -460,7 +504,7 @@ CLI smoke tests with a local Python `http.server` fixture confirmed:
 ## Next milestones
 
 - **M4:** identity and IDOR hardening.
-- **M5:** controlled active validation.
+- **M5:** active validation - partial; redirect check only, closed for now.
 - **M6:** correlation.
 - **M7:** reporting polish.
 - **M8:** release.
