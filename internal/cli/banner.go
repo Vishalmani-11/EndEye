@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"endeye/internal/terminal"
+	"github.com/Vishalmani-11/EndEye/internal/terminal"
 )
 
 const (

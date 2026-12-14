@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"sync"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 // capturedResponse is the small, non-secret response metadata that passive

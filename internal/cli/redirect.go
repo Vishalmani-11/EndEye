@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 
-	"endeye/internal/config"
-	"endeye/internal/core"
-	"endeye/internal/crawler"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/redirectcheck"
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/crawler"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/redirectcheck"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 type redirectPrepared struct {

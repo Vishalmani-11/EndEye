@@ -11,17 +11,17 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"endeye/internal/analysis"
-	"endeye/internal/config"
-	"endeye/internal/core"
-	"endeye/internal/crawler"
-	"endeye/internal/discovery"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/modules"
-	"endeye/internal/observation"
-	"endeye/internal/scope"
-	"endeye/internal/terminal"
+	"github.com/Vishalmani-11/EndEye/internal/analysis"
+	"github.com/Vishalmani-11/EndEye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/crawler"
+	"github.com/Vishalmani-11/EndEye/internal/discovery"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/modules"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/terminal"
 )
 
 // Exit codes are part of the public CLI contract.

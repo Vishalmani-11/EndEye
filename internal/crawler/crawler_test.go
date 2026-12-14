@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/core"
-	"endeye/internal/discovery"
-	"endeye/internal/endpoint"
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/discovery"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 type fixedClock struct{ now time.Time }

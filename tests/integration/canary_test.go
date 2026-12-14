@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/cli"
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/modules/pii"
-	"endeye/internal/observation"
-	"endeye/internal/redact"
-	"endeye/internal/reporting"
+	"github.com/Vishalmani-11/EndEye/internal/cli"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/modules/pii"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/redact"
+	"github.com/Vishalmani-11/EndEye/internal/reporting"
 )
 
 var canaryTime = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)

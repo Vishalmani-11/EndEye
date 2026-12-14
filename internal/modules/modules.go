@@ -3,14 +3,14 @@
 package modules
 
 import (
-	"endeye/internal/core"
-	"endeye/internal/modules/csrf"
-	"endeye/internal/modules/gdpr"
-	"endeye/internal/modules/iac"
-	"endeye/internal/modules/misconfig"
-	"endeye/internal/modules/pii"
-	"endeye/internal/modules/redirect"
-	"endeye/internal/modules/xss"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/modules/csrf"
+	"github.com/Vishalmani-11/EndEye/internal/modules/gdpr"
+	"github.com/Vishalmani-11/EndEye/internal/modules/iac"
+	"github.com/Vishalmani-11/EndEye/internal/modules/misconfig"
+	"github.com/Vishalmani-11/EndEye/internal/modules/pii"
+	"github.com/Vishalmani-11/EndEye/internal/modules/redirect"
+	"github.com/Vishalmani-11/EndEye/internal/modules/xss"
 )
 
 // Register adds every passive analyzer to a per-scan registry.

@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"endeye/internal/analysis"
-	"endeye/internal/cli"
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/analysis"
+	"github.com/Vishalmani-11/EndEye/internal/cli"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 type inferredCapture struct {

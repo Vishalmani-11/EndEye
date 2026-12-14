@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 // TXTReport generates a plain-text report from findings.

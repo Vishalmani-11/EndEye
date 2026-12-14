@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/core"
 )
 
 func activeIACConfig() Config {

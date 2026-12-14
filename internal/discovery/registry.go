@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 // Registry is a concurrency-safe, deduplicated collection of endpoints. The

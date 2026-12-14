@@ -13,9 +13,9 @@ import (
 	"runtime"
 	"strings"
 
-	"endeye/internal/auth"
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/auth"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 const (

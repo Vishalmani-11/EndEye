@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"net/http"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 // Classification is the deterministic outcome of one resource comparison.

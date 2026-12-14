@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"endeye/internal/endpoint"
-	"endeye/internal/redact"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/redact"
 )
 
 // Status is the lifecycle state of a finding.

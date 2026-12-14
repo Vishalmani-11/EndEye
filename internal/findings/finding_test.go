@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 func baseParams(now time.Time) Params {

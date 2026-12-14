@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 // TestRedirectParameterNamesParity proves that the redirect module and the

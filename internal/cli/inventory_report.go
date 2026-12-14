@@ -4,8 +4,8 @@ import (
 	"net/url"
 	"strings"
 
-	"endeye/internal/analysis"
-	"endeye/internal/reporting"
+	"github.com/Vishalmani-11/EndEye/internal/analysis"
+	"github.com/Vishalmani-11/EndEye/internal/reporting"
 )
 
 // buildEndpointInventory maps the single EndpointView used by the terminal into

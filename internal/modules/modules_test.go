@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"endeye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/core"
 )
 
 func TestRegisterAllPassiveModules(t *testing.T) {

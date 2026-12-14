@@ -10,13 +10,13 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"endeye/internal/analysis"
-	"endeye/internal/auth"
-	"endeye/internal/config"
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/terminal"
+	"github.com/Vishalmani-11/EndEye/internal/analysis"
+	"github.com/Vishalmani-11/EndEye/internal/auth"
+	"github.com/Vishalmani-11/EndEye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/terminal"
 )
 
 var updateEndpointGolden = flag.Bool("update-endpoint-golden", false, "update endpoint section golden file")

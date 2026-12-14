@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 var testTime = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)

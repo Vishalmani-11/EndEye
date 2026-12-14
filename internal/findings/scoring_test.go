@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 func TestScoringTableRowsAreValidAndPassive(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/cli"
+	"github.com/Vishalmani-11/EndEye/internal/cli"
 )
 
 func TestRealCrawlSanitizesDisplayedFindingFields(t *testing.T) {

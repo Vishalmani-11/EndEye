@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/modules"
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/modules"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 var analysisTime = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)

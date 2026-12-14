@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 type noopLimiter struct{}

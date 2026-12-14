@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 const (

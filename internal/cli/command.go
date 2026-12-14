@@ -8,7 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"endeye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/config"
 )
 
 var errUnexpectedArguments = errors.New("unexpected positional arguments")

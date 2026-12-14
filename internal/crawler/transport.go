@@ -15,9 +15,9 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 var (

@@ -7,7 +7,7 @@ import (
 	"crypto/tls"
 	"time"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 // Cookie is the non-secret portion of a Set-Cookie observation. Values are

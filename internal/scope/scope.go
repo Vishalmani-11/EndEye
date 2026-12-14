@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 const maxScopeBytes = 1 << 20

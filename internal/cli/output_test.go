@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/config"
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/terminal"
+	"github.com/Vishalmani-11/EndEye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/terminal"
 )
 
 func TestRedactFindingURLsStripsQueryAndFragment(t *testing.T) {

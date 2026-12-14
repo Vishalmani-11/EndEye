@@ -3,7 +3,7 @@ package idor
 import (
 	"testing"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 func TestClassify(t *testing.T) {

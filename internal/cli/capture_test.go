@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 func TestCapturingClientEnrichesResponseMetadata(t *testing.T) {

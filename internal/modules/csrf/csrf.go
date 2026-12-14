@@ -12,10 +12,10 @@ import (
 
 	"golang.org/x/net/html"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 // Analyzer inspects already-discovered forms and cookie metadata.

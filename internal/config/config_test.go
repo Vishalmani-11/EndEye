@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/core"
 )
 
 func validConfig() Config {

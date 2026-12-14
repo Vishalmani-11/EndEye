@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 // HTMLReport generates an HTML report from findings.
