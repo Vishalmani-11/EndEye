@@ -24,3 +24,21 @@ Consequences:
   observation.
 - `misconfig` is opt-in because it adds server-configuration findings; the
   `all` selector includes it.
+
+## Redirect control probe accounting (2026-12-14)
+
+A single marker reflection can be coincidental, so the active redirect check
+now sends one control probe with a distinct second marker before it emits a
+`validated` finding. A control-stage candidate consumes two of `MaxRequests`.
+Budget exhaustion before the control probe, a control-probe error, a
+non-observed control redirect, or a control destination that does not contain
+the second marker (or still contains the first) leaves the passive finding
+untouched and records the candidate as `Inconclusive`.
+
+Decision: add `Result.CouldNotConfirm` as a subset of `Inconclusive` rather
+than counting control failures in `Failed`. `Failed` remains reserved for a
+first request that could not be built or a first probe that errored, so
+operators can distinguish "could not test" from "tested but the single-marker
+signal did not hold up". `Probes` reports every actual probe attempt,
+including control probes; `ControlProbes` is the control subset.
+

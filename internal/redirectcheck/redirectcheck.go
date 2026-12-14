@@ -1,6 +1,7 @@
 // Package redirectcheck performs the controlled active follow-up to passive
 // redirect-parameter leads. It sends one marker request per candidate through
-// the shared crawler transport and never follows the resulting redirect.
+// the shared crawler transport, plus one control request with a second marker
+// when the first would validate, and never follows the resulting redirect.
 package redirectcheck
 
 import (
@@ -23,7 +24,8 @@ import (
 
 const (
 	// DefaultMaxRequests bounds the number of actual DoRedirectProbe calls in
-	// one Check. Candidates beyond the bound are counted, never requested.
+	// one Check, including control probes. Candidates beyond the bound are
+	// counted, never requested.
 	DefaultMaxRequests = 20
 	// markerPrefix makes the synthetic value obviously non-navigable and easy
 	// for a test fixture to recognize.
@@ -44,8 +46,8 @@ type ProbeClient interface {
 type Options struct {
 	Client ProbeClient
 	Scope  core.Scope
-	// MaxRequests is the hard cap on actual probe calls. Zero uses
-	// DefaultMaxRequests.
+	// MaxRequests is the hard cap on actual probe calls, including control
+	// probes. Zero uses DefaultMaxRequests.
 	MaxRequests int
 	Clock       core.Clock
 	// NewMarker is an optional deterministic marker seam for tests.
@@ -95,11 +97,27 @@ func New(opts Options) (*Checker, error) {
 // A candidate that does not yield a validated observation leaves its passive
 // finding exactly as analyzed and is counted as Inconclusive or Failed.
 type Result struct {
-	Candidates      int
-	Probes          int
-	Validated       int
-	Inconclusive    int
-	Failed          int
+	Candidates int
+	// Probes is every actual DoRedirectProbe call, including control probes.
+	Probes int
+	// ControlProbes is the subset of Probes spent on control requests.
+	ControlProbes int
+	// Validated counts candidates confirmed by a first probe and a distinct
+	// second-marker control probe.
+	Validated int
+	// Inconclusive counts candidates that were not validated for any
+	// non-error reason, including the CouldNotConfirm subset.
+	Inconclusive int
+	// CouldNotConfirm counts candidates whose first probe looked positive but
+	// whose control probe did not confirm parameter-specific control. It
+	// includes control probes that were skipped by the budget or failed. It is
+	// a subset of Inconclusive, not an additional outcome.
+	CouldNotConfirm int
+	// Failed counts candidates where the first request could not be built or
+	// the first probe returned an error.
+	Failed int
+	// SkippedBudget counts candidates that received no probe because the
+	// budget was already exhausted.
 	SkippedBudget   int
 	BudgetExhausted bool
 	Findings        []findings.Finding
@@ -107,7 +125,8 @@ type Result struct {
 
 // Check evaluates every passive redirect candidate that can be reconstructed
 // from the already-observed endpoint snapshot. It makes at most MaxRequests
-// actual probe calls and never mutates the passive findings it consumes.
+// actual probe calls, including control probes, and never mutates the passive
+// findings it consumes.
 func (c *Checker) Check(ctx context.Context, passive []findings.Finding, snapshot endpoint.Snapshot) (Result, error) {
 	if c == nil {
 		return Result{}, errors.New("redirect checker is nil")
@@ -147,12 +166,53 @@ func (c *Checker) Check(ctx context.Context, passive []findings.Finding, snapsho
 			result.Failed++
 			continue
 		}
-		if !probe.Observed || !originChanged(candidate.URL, probe.DestinationOrigin) ||
-			!markerReflected(probe.LocationForMatching(), marker) {
+		if !probeConfirms(candidate.URL, probe, marker) {
 			result.Inconclusive++
 			continue
 		}
-		finding, err := c.validatedFinding(candidate, marker, probe)
+
+		// A single marker reflection can be coincidental. Before validating,
+		// require a second request with a distinct marker to prove that the
+		// destination tracks this specific parameter rather than a fixed echo.
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		if result.Probes >= c.maxRequests {
+			result.BudgetExhausted = true
+			result.Inconclusive++
+			result.CouldNotConfirm++
+			continue
+		}
+		controlMarker, err := c.newMarker()
+		if err != nil {
+			return result, fmt.Errorf("redirect check control marker: %w", err)
+		}
+		if strings.EqualFold(controlMarker, marker) {
+			return result, errors.New("redirect check control marker must differ from the first marker")
+		}
+		controlReq, err := newProbeRequest(ctx, candidate, controlMarker)
+		if err != nil {
+			result.Inconclusive++
+			result.CouldNotConfirm++
+			continue
+		}
+		result.Probes++
+		result.ControlProbes++
+		controlProbe, err := c.client.DoRedirectProbe(controlReq)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return result, ctxErr
+			}
+			result.Inconclusive++
+			result.CouldNotConfirm++
+			continue
+		}
+		if !controlConfirms(candidate.URL, controlProbe, marker, controlMarker) {
+			result.Inconclusive++
+			result.CouldNotConfirm++
+			continue
+		}
+		finding, err := c.validatedFinding(candidate, marker, probe, controlMarker, controlProbe)
 		if err != nil {
 			return result, fmt.Errorf("redirect check finding: %w", err)
 		}
@@ -160,6 +220,22 @@ func (c *Checker) Check(ctx context.Context, passive []findings.Finding, snapsho
 		result.Findings = append(result.Findings, finding)
 	}
 	return result, nil
+}
+
+// probeConfirms reports whether one probe produced an observed redirect to a
+// different origin whose destination contains that probe's marker.
+func probeConfirms(sourceRaw string, probe crawler.RedirectProbe, marker string) bool {
+	return probe.Observed &&
+		originChanged(sourceRaw, probe.DestinationOrigin) &&
+		markerReflected(probe.LocationForMatching(), marker)
+}
+
+// controlConfirms requires the distinct control marker to appear while the
+// first marker does not. A destination that carries both markers is still a
+// fixed or accumulating echo, not parameter-specific control.
+func controlConfirms(sourceRaw string, probe crawler.RedirectProbe, firstMarker, controlMarker string) bool {
+	return probeConfirms(sourceRaw, probe, controlMarker) &&
+		!markerReflected(probe.LocationForMatching(), firstMarker)
 }
 
 // Close releases any idle connections owned by the probe client.
@@ -279,28 +355,36 @@ func markerReflected(destination, marker string) bool {
 	return false
 }
 
-func (c *Checker) validatedFinding(candidate candidate, marker string, probe crawler.RedirectProbe) (findings.Finding, error) {
+func (c *Checker) validatedFinding(candidate candidate, marker string, probe crawler.RedirectProbe, controlMarker string, controlProbe crawler.RedirectProbe) (findings.Finding, error) {
 	safeURL := findings.SafeURL(candidate.URL)
 	if safeURL == "[invalid-url]" {
 		return findings.Finding{}, errors.New("candidate URL could not be safely rendered")
 	}
 	evidence := findings.BuildEvidence(findings.EvidenceInput{
-		DetectionMethod: "controlled redirect marker probe",
+		DetectionMethod: "controlled redirect marker probes with control",
 		SourceURL:       safeURL,
-		Location:        "controlled marker probe of query parameter " + candidate.Parameter + " on " + safeURL,
+		Location:        "controlled marker probes of query parameter " + candidate.Parameter + " on " + safeURL,
 		Observed: "A controlled request set query parameter " + candidate.Parameter +
 			" to a synthetic marker. The server returned a " + strconv.Itoa(probe.StatusCode) +
-			" redirect whose Location contained the marker and whose origin differed from the request origin. The redirect was not followed.",
-		CannotConclude: "The destination was not fetched; only the Location header and its origin were observed. Browser and server behavior beyond the header was not tested.",
+			" redirect whose Location contained the marker and whose origin differed from the request origin. " +
+			"A second controlled request set the same parameter to a distinct marker and returned a " +
+			strconv.Itoa(controlProbe.StatusCode) + " redirect whose Location contained that second marker, did not contain the first marker, and whose origin differed from the request origin. " +
+			"The control probe confirms parameter-specific control rather than a fixed echo or an unrelated marker-shaped string. The redirects were not followed.",
+		CannotConclude: "The destinations were not fetched; only the Location headers and their origins were observed. Browser and server behavior beyond the headers was not tested.",
 		Extra: map[string]string{
-			"finding_type":       findingType,
-			"parameter":          candidate.Parameter,
-			"marker":             marker,
-			"marker_reflected":   "true",
-			"destination_origin": probe.DestinationOrigin,
-			"destination_class":  "different origin; path and query withheld",
-			"status_code":        strconv.Itoa(probe.StatusCode),
-			"probe":              "DoRedirectProbe",
+			"finding_type":               findingType,
+			"parameter":                  candidate.Parameter,
+			"marker":                     marker,
+			"marker_reflected":           "true",
+			"destination_origin":         probe.DestinationOrigin,
+			"destination_class":          "different origin; path and query withheld",
+			"status_code":                strconv.Itoa(probe.StatusCode),
+			"control_marker":             controlMarker,
+			"control_marker_reflected":   "true",
+			"control_destination_origin": controlProbe.DestinationOrigin,
+			"control_status_code":        strconv.Itoa(controlProbe.StatusCode),
+			"control_probe":              "confirmed parameter-specific control with a distinct marker",
+			"probe":                      "DoRedirectProbe",
 		},
 	})
 	return findings.New(findings.Params{

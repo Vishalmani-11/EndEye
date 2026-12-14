@@ -41,7 +41,7 @@ func testManager(t *testing.T, targets ...string) *scope.Manager {
 	return manager
 }
 
-func testChecker(t *testing.T, manager *scope.Manager, max int) *Checker {
+func testCrawlerClient(t *testing.T, manager *scope.Manager) *crawler.Client {
 	t.Helper()
 	client, err := crawler.NewClient(crawler.ClientOptions{
 		Scope:         manager,
@@ -54,11 +54,39 @@ func testChecker(t *testing.T, manager *scope.Manager, max int) *Checker {
 		t.Fatalf("crawler.NewClient() error = %v", err)
 	}
 	t.Cleanup(client.CloseIdleConnections)
+	return client
+}
+
+func testChecker(t *testing.T, manager *scope.Manager, max int) *Checker {
+	t.Helper()
 	checker, err := New(Options{
-		Client:      client,
+		Client:      testCrawlerClient(t, manager),
 		Scope:       manager,
 		MaxRequests: max,
 		Clock:       core.SystemClock{},
+	})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	return checker
+}
+
+func testCheckerWithMarkers(t *testing.T, manager *scope.Manager, max int, markers ...string) *Checker {
+	t.Helper()
+	index := 0
+	checker, err := New(Options{
+		Client:      testCrawlerClient(t, manager),
+		Scope:       manager,
+		MaxRequests: max,
+		Clock:       core.SystemClock{},
+		NewMarker: func() (string, error) {
+			if index >= len(markers) {
+				return "", errors.New("marker sequence exhausted")
+			}
+			marker := markers[index]
+			index++
+			return marker, nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -126,15 +154,17 @@ func TestCheckValidatedMarkerReflection(t *testing.T) {
 	t.Cleanup(outside.Close)
 
 	var mu sync.Mutex
-	var seenMarker string
+	var seenMarkers []string
+	var sourceHits atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHits.Add(1)
 		next := r.URL.Query().Get("next")
 		if !strings.HasPrefix(next, markerPrefix) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		mu.Lock()
-		seenMarker = next
+		seenMarkers = append(seenMarkers, next)
 		mu.Unlock()
 		http.Redirect(w, r, outside.URL+"/landing?marker="+url.QueryEscape(next), http.StatusFound)
 	}))
@@ -149,10 +179,10 @@ func TestCheckValidatedMarkerReflection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Check() error = %v", err)
 	}
-	if result.Candidates != 1 || result.Probes != 1 || result.Validated != 1 {
+	if result.Candidates != 1 || result.Probes != 2 || result.ControlProbes != 1 || result.Validated != 1 {
 		t.Fatalf("result accounting = %+v", result)
 	}
-	if result.Inconclusive != 0 || result.Failed != 0 || result.SkippedBudget != 0 || result.BudgetExhausted {
+	if result.Inconclusive != 0 || result.CouldNotConfirm != 0 || result.Failed != 0 || result.SkippedBudget != 0 || result.BudgetExhausted {
 		t.Fatalf("unexpected result accounting = %+v", result)
 	}
 	if len(result.Findings) != 1 {
@@ -180,14 +210,35 @@ func TestCheckValidatedMarkerReflection(t *testing.T) {
 	if got := finding.Evidence.Details["marker_reflected"]; got != "true" {
 		t.Fatalf("marker_reflected = %q", got)
 	}
+	if got := finding.Evidence.Details["control_marker"]; got == "" || !strings.HasPrefix(got, markerPrefix) {
+		t.Fatalf("control_marker detail = %q", got)
+	}
+	if got := finding.Evidence.Details["control_marker_reflected"]; got != "true" {
+		t.Fatalf("control_marker_reflected = %q", got)
+	}
+	if got := finding.Evidence.Details["control_probe"]; !strings.Contains(got, "confirmed parameter-specific control") {
+		t.Fatalf("control_probe detail = %q", got)
+	}
 	if got := finding.Evidence.Details["finding_type"]; got != findingType {
 		t.Fatalf("finding_type = %q, want %q", got, findingType)
 	}
 	mu.Lock()
-	marker := seenMarker
+	markers := append([]string(nil), seenMarkers...)
 	mu.Unlock()
-	if got := finding.Evidence.Details["marker"]; got != marker {
-		t.Fatalf("marker detail = %q, server saw %q", got, marker)
+	if len(markers) != 2 {
+		t.Fatalf("server saw %d marker probes, want 2: %v", len(markers), markers)
+	}
+	if markers[0] == markers[1] {
+		t.Fatalf("first and control markers are identical: %q", markers[0])
+	}
+	if got := finding.Evidence.Details["marker"]; got != markers[0] {
+		t.Fatalf("marker detail = %q, server first saw %q", got, markers[0])
+	}
+	if got := finding.Evidence.Details["control_marker"]; got != markers[1] {
+		t.Fatalf("control_marker detail = %q, server second saw %q", got, markers[1])
+	}
+	if got := sourceHits.Load(); got != 2 {
+		t.Fatalf("source probe requests = %d, want 2", got)
 	}
 	if got := outsideHits.Load(); got != 0 {
 		t.Fatalf("redirect destination was fetched %d times", got)
@@ -195,6 +246,196 @@ func TestCheckValidatedMarkerReflection(t *testing.T) {
 	if !reflect.DeepEqual(passive[0], before) {
 		t.Fatal("passive finding was mutated")
 	}
+}
+
+func TestCheckRejectsCoincidentalFixedDestinationMarker(t *testing.T) {
+	const firstMarker = "endeye-redirect-11111111-1111-4111-8111-111111111111"
+	const controlMarker = "endeye-redirect-22222222-2222-4222-8222-222222222222"
+
+	var outsideHits atomic.Int64
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		outsideHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(outside.Close)
+
+	// The server ignores the redirect parameter entirely and always returns a
+	// fixed outbound URL whose path contains a marker-shaped identifier that
+	// coincidentally equals the first probe marker. It is unrelated to the
+	// request, so the control probe's distinct marker never appears.
+	var sourceHits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHits.Add(1)
+		http.Redirect(w, r, outside.URL+"/track/"+firstMarker, http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+
+	rawURL := server.URL + "/go?next=" + url.QueryEscape("https://evil.example/path")
+	checker := testCheckerWithMarkers(t, testManager(t, server.URL), 20, firstMarker, controlMarker)
+	passive := []findings.Finding{passiveRedirectFinding(t, rawURL, "next")}
+	before := passive[0]
+
+	result, err := checker.Check(context.Background(), passive, snapshotFor(t, rawURL))
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if result.Validated != 0 || len(result.Findings) != 0 {
+		t.Fatalf("coincidental fixed destination was validated: %+v findings=%+v", result, result.Findings)
+	}
+	if result.Inconclusive != 1 || result.CouldNotConfirm != 1 {
+		t.Fatalf("Inconclusive = %d, CouldNotConfirm = %d, want 1 each; result=%+v",
+			result.Inconclusive, result.CouldNotConfirm, result)
+	}
+	if result.Probes != 2 || result.ControlProbes != 1 {
+		t.Fatalf("Probes = %d, ControlProbes = %d, want 2 and 1; result=%+v",
+			result.Probes, result.ControlProbes, result)
+	}
+	if got := sourceHits.Load(); got != 2 {
+		t.Fatalf("source probe requests = %d, want 2", got)
+	}
+	if got := outsideHits.Load(); got != 0 {
+		t.Fatalf("redirect destination was fetched %d times", got)
+	}
+	if !reflect.DeepEqual(passive[0], before) {
+		t.Fatal("passive finding was mutated")
+	}
+}
+
+func TestCheckRejectsControlDestinationContainingBothMarkers(t *testing.T) {
+	const firstMarker = "endeye-redirect-33333333-3333-4333-8333-333333333333"
+	const controlMarker = "endeye-redirect-44444444-4444-4444-8444-444444444444"
+
+	var outsideHits atomic.Int64
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		outsideHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(outside.Close)
+
+	// The fixed prefix keeps the first marker in every destination while the
+	// reflected parameter adds the current marker. Both probes therefore see
+	// their own marker, but the control destination still carries the first
+	// marker, so it is an accumulating echo rather than parameter control.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next := r.URL.Query().Get("next")
+		http.Redirect(w, r, outside.URL+"/track/"+firstMarker+"?current="+url.QueryEscape(next), http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+
+	rawURL := server.URL + "/go?next=" + url.QueryEscape("https://evil.example/path")
+	checker := testCheckerWithMarkers(t, testManager(t, server.URL), 20, firstMarker, controlMarker)
+	result, err := checker.Check(context.Background(), []findings.Finding{passiveRedirectFinding(t, rawURL, "next")}, snapshotFor(t, rawURL))
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if result.Validated != 0 || len(result.Findings) != 0 {
+		t.Fatalf("accumulating destination was validated: %+v findings=%+v", result, result.Findings)
+	}
+	if result.Inconclusive != 1 || result.CouldNotConfirm != 1 {
+		t.Fatalf("Inconclusive = %d, CouldNotConfirm = %d, want 1 each; result=%+v",
+			result.Inconclusive, result.CouldNotConfirm, result)
+	}
+	if result.Probes != 2 || result.ControlProbes != 1 {
+		t.Fatalf("Probes = %d, ControlProbes = %d, want 2 and 1; result=%+v",
+			result.Probes, result.ControlProbes, result)
+	}
+	if got := outsideHits.Load(); got != 0 {
+		t.Fatalf("redirect destination was fetched %d times", got)
+	}
+}
+
+func TestCheckControlProbeBudgetExhaustionIsInconclusive(t *testing.T) {
+	var outsideHits atomic.Int64
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		outsideHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(outside.Close)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next := r.URL.Query().Get("next")
+		http.Redirect(w, r, outside.URL+"/landing?marker="+url.QueryEscape(next), http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+
+	rawURL := server.URL + "/go?next=" + url.QueryEscape("https://evil.example/path")
+	// MaxRequests 1 admits the first probe but leaves no room for the control.
+	checker := testChecker(t, testManager(t, server.URL), 1)
+	result, err := checker.Check(context.Background(), []findings.Finding{passiveRedirectFinding(t, rawURL, "next")}, snapshotFor(t, rawURL))
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if result.Probes != 1 || result.ControlProbes != 0 || result.Validated != 0 || len(result.Findings) != 0 {
+		t.Fatalf("exhausted control budget validated a candidate: %+v", result)
+	}
+	if result.Inconclusive != 1 || result.CouldNotConfirm != 1 {
+		t.Fatalf("Inconclusive = %d, CouldNotConfirm = %d, want 1 each; result=%+v",
+			result.Inconclusive, result.CouldNotConfirm, result)
+	}
+	if !result.BudgetExhausted {
+		t.Fatal("BudgetExhausted = false, want true")
+	}
+	if got := outsideHits.Load(); got != 0 {
+		t.Fatalf("redirect destination was fetched %d times", got)
+	}
+}
+
+func TestCheckControlProbeFailureIsCouldNotConfirm(t *testing.T) {
+	var outsideHits atomic.Int64
+	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		outsideHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(outside.Close)
+
+	var sourceHits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceHits.Add(1)
+		next := r.URL.Query().Get("next")
+		http.Redirect(w, r, outside.URL+"/landing?marker="+url.QueryEscape(next), http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+
+	manager := testManager(t, server.URL)
+	client := &controlErrorClient{delegate: testCrawlerClient(t, manager)}
+	checker, err := New(Options{Client: client, Scope: manager, Clock: core.SystemClock{}})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	rawURL := server.URL + "/go?next=" + url.QueryEscape("https://evil.example/path")
+	result, err := checker.Check(context.Background(), []findings.Finding{passiveRedirectFinding(t, rawURL, "next")}, snapshotFor(t, rawURL))
+	if err != nil {
+		t.Fatalf("Check() error = %v", err)
+	}
+	if result.Probes != 2 || result.ControlProbes != 1 || result.Validated != 0 || len(result.Findings) != 0 {
+		t.Fatalf("failed control probe validated a candidate: %+v", result)
+	}
+	if result.Inconclusive != 1 || result.CouldNotConfirm != 1 || result.Failed != 0 {
+		t.Fatalf("Inconclusive = %d, CouldNotConfirm = %d, Failed = %d, want 1, 1, 0; result=%+v",
+			result.Inconclusive, result.CouldNotConfirm, result.Failed, result)
+	}
+	if client.calls != 2 {
+		t.Fatalf("probe calls = %d, want 2", client.calls)
+	}
+	if got := sourceHits.Load(); got != 1 {
+		t.Fatalf("source probe requests = %d, want 1", got)
+	}
+	if got := outsideHits.Load(); got != 0 {
+		t.Fatalf("redirect destination was fetched %d times", got)
+	}
+}
+
+type controlErrorClient struct {
+	delegate *crawler.Client
+	calls    int
+}
+
+func (c *controlErrorClient) DoRedirectProbe(req *http.Request) (crawler.RedirectProbe, error) {
+	c.calls++
+	if c.calls == 2 {
+		return crawler.RedirectProbe{}, errors.New("control probe exploded")
+	}
+	return c.delegate.DoRedirectProbe(req)
 }
 
 func TestCheckInconclusiveWithoutMarkerReflection(t *testing.T) {
@@ -281,7 +522,7 @@ func TestCheckBudgetCapsActualProbeCalls(t *testing.T) {
 		rawURLs = append(rawURLs, rawURL)
 		passive = append(passive, passiveRedirectFinding(t, rawURL, "next"))
 	}
-	checker := testChecker(t, testManager(t, server.URL), 2)
+	checker := testChecker(t, testManager(t, server.URL), 4)
 	result, err := checker.Check(context.Background(), passive, snapshotFor(t, rawURLs...))
 	if err != nil {
 		t.Fatalf("Check() error = %v", err)
@@ -289,14 +530,17 @@ func TestCheckBudgetCapsActualProbeCalls(t *testing.T) {
 	if result.Candidates != candidates {
 		t.Fatalf("Candidates = %d, want %d", result.Candidates, candidates)
 	}
-	if result.Probes != 2 || result.Validated != 2 || result.SkippedBudget != 3 {
+	if result.Probes != 4 || result.ControlProbes != 2 || result.Validated != 2 || result.SkippedBudget != 3 {
 		t.Fatalf("result accounting = %+v", result)
+	}
+	if result.Inconclusive != 0 || result.CouldNotConfirm != 0 || result.Failed != 0 {
+		t.Fatalf("unexpected result accounting = %+v", result)
 	}
 	if !result.BudgetExhausted {
 		t.Fatal("BudgetExhausted = false, want true")
 	}
-	if got := probes.Load(); got != 2 {
-		t.Fatalf("probe requests = %d, want 2", got)
+	if got := probes.Load(); got != 4 {
+		t.Fatalf("probe requests = %d, want 4", got)
 	}
 	if got := outsideHits.Load(); got != 0 {
 		t.Fatalf("redirect destination was fetched %d times", got)

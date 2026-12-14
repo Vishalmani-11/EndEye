@@ -204,10 +204,10 @@ func TestRedirectCheckGate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Check() error = %v", err)
 		}
-		if got := probes.Load(); got != before+1 {
-			t.Fatalf("check made %d request(s), want 1", got-before)
+		if got := probes.Load(); got != before+2 {
+			t.Fatalf("check made %d request(s), want 2 (probe plus control)", got-before)
 		}
-		if !summary.Ran || summary.Probes != 1 || summary.Validated != 1 {
+		if !summary.Ran || summary.Probes != 2 || summary.Validated != 1 {
 			t.Fatalf("summary = %+v", summary)
 		}
 		if len(found) != 1 || found[0].Status != findings.StatusValidated {
@@ -273,7 +273,7 @@ func TestRedirectCheckWiringProducesValidatedFinding(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Crawl complete. Passive analysis and controlled redirect checks completed.",
-		"Redirect checks performed: 1",
+		"Redirect checks performed: 2",
 		"Redirect checks validated: 1",
 		"Redirect checks inconclusive: 0",
 		"Redirect budget exhausted: false",
@@ -291,8 +291,8 @@ func TestRedirectCheckWiringProducesValidatedFinding(t *testing.T) {
 	if got := outsideHits.Load(); got != 0 {
 		t.Fatalf("redirect destination was fetched %d times", got)
 	}
-	if got := goHits.Load(); got != 2 {
-		t.Fatalf("/go requests = %d, want 2 (one crawl, one probe)", got)
+	if got := goHits.Load(); got != 3 {
+		t.Fatalf("/go requests = %d, want 3 (one crawl, two probes)", got)
 	}
 }
 
