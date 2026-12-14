@@ -2,7 +2,7 @@
 
 EndEye is a command-line web attack-surface reconnaissance tool for authorized security testing. It crawls a target, records endpoints, forms, parameters, and JavaScript references, and runs passive analyzers for common bug classes. It also includes one controlled active validator: an open-redirect check that sends a candidate probe and a distinct control probe, and marks a finding `validated` only when the control confirms that the parameter actually controls the redirect. EndEye is intended for security researchers, AppSec reviewers, and bug-bounty hunters working within a defined scope. It is **not** an automatic vulnerability scanner that proves exploits: most results are leads for manual verification, not proof of a vulnerability.
 
-<img width="881" height="210" alt="image" src="https://github.com/user-attachments/assets/d003085b-3597-4861-a8c1-8d5301930919" />
+<img width="881" height="210" alt="image" src="EndEye/images/Endeye.png" />
 
 
 
