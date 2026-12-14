@@ -1,4 +1,4 @@
-module endeye
+module github.com/Vishalmani-11/EndEye
 
 go 1.22.0
 
