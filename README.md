@@ -21,7 +21,7 @@ go build -trimpath -o endeye ./cmd/endeye
 ./endeye --help
 ```
 
-<img width="881" height="210" alt="EndEye Banner" src="images/Endeye_help.png" />
+<img width="800" height="550" alt="EndEye Help Output" src="images/Endeye_help.png" />
 
 
 A passive scan needs only a URL:
