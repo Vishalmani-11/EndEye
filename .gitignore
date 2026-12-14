@@ -1,9 +1,30 @@
+# Compiled binaries
 /bin/
 /endeye
-/endeye.exe
+*.exe
 *.test
+
+# Test and process artifacts
+*.log
+*.pid
+piped.*
+tty-*.out
+tty-*.err
 *.out
 *.err
-*.pid
+*.tmp
+*.temp
 coverage.*
 reports/
+
+# Local scope/auth/config files that may contain real targets or secrets
+configs/local-*.json
+*.local.json
+
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/
+.idea/
