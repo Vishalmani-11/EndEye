@@ -1,17 +1,3 @@
-
-Status: **Milestone 5 partial (redirect validation only)**. This document
-describes the contracts and boundaries already implemented, plus the
-constraints later milestones must satisfy. Milestones 1-2 provide configuration,
-scope/SSRF enforcement, a bounded crawler, and HTML/form discovery. Milestone 3
-adds a bounded observation handoff, static-only JavaScript analysis, six
-registered passive analyzers, and deterministic finding deduplication.
-Milestone 4 adds strict auth profiles, fully isolated identity sessions,
-authentication-state classification, an explicit resource manifest, and a
-fail-closed IDOR comparison phase. Milestone 5 adds a no-follow redirect probe
-and one directly wired redirect-validation check with a two-marker control.
-XSS marker, CSRF active validation, and a shared validation framework are not
-implemented.
-
 ## Design goals
 
 1. Make authorization and scope a single, testable boundary.
