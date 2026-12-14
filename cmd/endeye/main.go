@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"endeye/internal/cli"
+	"github.com/Vishalmani-11/EndEye/internal/cli"
 )
 
 // version can be replaced at build time with:
