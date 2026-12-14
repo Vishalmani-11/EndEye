@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 func sampleFinding() findings.Finding {

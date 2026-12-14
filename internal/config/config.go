@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 // LogLevel controls diagnostic verbosity.

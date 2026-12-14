@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 func observedFixture(url string) endpoint.Endpoint {

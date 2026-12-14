@@ -8,9 +8,9 @@ import (
 	"net/netip"
 	"time"
 
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 // Mode selects passive analysis or controlled active validation.

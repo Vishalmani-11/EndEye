@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 // reportText sanitizes a target-controlled value for every report sink. It

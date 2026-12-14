@@ -7,7 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 
-	"endeye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/core"
 )
 
 type secretPair struct {

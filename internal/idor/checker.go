@@ -13,11 +13,11 @@ import (
 	"strconv"
 	"time"
 
-	"endeye/internal/auth"
-	"endeye/internal/core"
-	"endeye/internal/crawler"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/auth"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/crawler"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 const defaultMaxBodyBytes = 256 << 10

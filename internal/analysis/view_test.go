@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/redact"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/redact"
 )
 
 var viewTime = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)

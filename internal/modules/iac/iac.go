@@ -6,8 +6,8 @@ package iac
 import (
 	"context"
 
-	"endeye/internal/core"
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 // Analyzer is intentionally inert. Active IDOR comparison is implemented by

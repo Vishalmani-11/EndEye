@@ -15,8 +15,8 @@ import (
 	"sync"
 	"testing"
 
-	"endeye/internal/cli"
-	"endeye/internal/reporting"
+	"github.com/Vishalmani-11/EndEye/internal/cli"
+	"github.com/Vishalmani-11/EndEye/internal/reporting"
 )
 
 func TestEndpointInventoryReportsEndToEnd(t *testing.T) {

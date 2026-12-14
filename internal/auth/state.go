@@ -7,8 +7,8 @@ import (
 	"io"
 	"net/http"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 // ErrProbeFailed is the sanitized authentication-probe failure. It never

@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"endeye/internal/cli"
+	"github.com/Vishalmani-11/EndEye/internal/cli"
 )
 
 func TestEndpointIntelligenceSection(t *testing.T) {

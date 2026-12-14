@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 type fakeModule struct {

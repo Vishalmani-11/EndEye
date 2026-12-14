@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/net/html"
 
-	"endeye/internal/endpoint"
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 const defaultFormEnctype = "application/x-www-form-urlencoded"

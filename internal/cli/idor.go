@@ -8,12 +8,12 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"endeye/internal/auth"
-	"endeye/internal/config"
-	"endeye/internal/core"
-	"endeye/internal/findings"
-	"endeye/internal/idor"
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/auth"
+	"github.com/Vishalmani-11/EndEye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/idor"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 const idorMaxBodyBytes = 256 << 10

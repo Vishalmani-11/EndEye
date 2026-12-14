@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/redact"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/redact"
 )
 
 // EndpointView is the deterministic, terminal-ready endpoint inventory. It is

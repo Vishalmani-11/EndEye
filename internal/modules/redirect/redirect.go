@@ -10,12 +10,12 @@ import (
 	"strconv"
 	"strings"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/javascript"
-	"endeye/internal/observation"
-	"endeye/internal/redact"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/javascript"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/redact"
 )
 
 // Analyzer reports observed and suspected redirect behavior.

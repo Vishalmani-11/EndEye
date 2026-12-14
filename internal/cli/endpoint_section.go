@@ -9,9 +9,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"endeye/internal/analysis"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/analysis"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 // maxEndpointRows bounds terminal inventory rows. The full inventory is still

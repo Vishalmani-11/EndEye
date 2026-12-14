@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/config"
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 var ansiPattern = regexp.MustCompile(`\x1b\[([0-9;]*)m`)

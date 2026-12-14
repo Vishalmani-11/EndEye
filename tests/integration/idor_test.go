@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"endeye/internal/cli"
+	"github.com/Vishalmani-11/EndEye/internal/cli"
 )
 
 func idorProfileJSON(base, role, cookieEnv, headerEnv string) string {

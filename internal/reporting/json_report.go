@@ -5,7 +5,7 @@ import (
 	"io"
 	"time"
 
-	"endeye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
 )
 
 // JSONReport generates a JSON report from findings.

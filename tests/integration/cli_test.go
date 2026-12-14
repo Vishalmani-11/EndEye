@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"endeye/internal/cli"
-	"endeye/internal/config"
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/cli"
+	"github.com/Vishalmani-11/EndEye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 type result struct {

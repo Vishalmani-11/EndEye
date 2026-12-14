@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 func TestParseManifest(t *testing.T) {

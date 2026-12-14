@@ -9,11 +9,11 @@ import (
 	"sort"
 	"strings"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/javascript"
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/javascript"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 // Engine runs a fixed, per-instance set of modules.

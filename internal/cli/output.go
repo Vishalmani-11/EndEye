@@ -10,16 +10,16 @@ import (
 	"strings"
 	"time"
 
-	"endeye/internal/auth"
-	"endeye/internal/config"
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/findings"
-	"endeye/internal/modules/pii"
-	"endeye/internal/observation"
-	"endeye/internal/redact"
-	"endeye/internal/reporting"
-	"endeye/internal/terminal"
+	"github.com/Vishalmani-11/EndEye/internal/auth"
+	"github.com/Vishalmani-11/EndEye/internal/config"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/modules/pii"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/redact"
+	"github.com/Vishalmani-11/EndEye/internal/reporting"
+	"github.com/Vishalmani-11/EndEye/internal/terminal"
 )
 
 // writeSummary renders the human-readable scan result from the actual resolved

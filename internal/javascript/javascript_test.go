@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 func TestAnalyzeStaticJavaScript(t *testing.T) {

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/analysis"
-	"endeye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/analysis"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
 )
 
 func TestBuildEndpointInventoryMapsFullView(t *testing.T) {

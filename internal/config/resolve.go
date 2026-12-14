@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"endeye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/core"
 )
 
 const maxConfigBytes = 1 << 20

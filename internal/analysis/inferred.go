@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/javascript"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/javascript"
 )
 
 type inferredDerivation struct {

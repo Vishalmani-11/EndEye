@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"endeye/internal/redact"
+	"github.com/Vishalmani-11/EndEye/internal/redact"
 )
 
 // RedirectProbe is the metadata-only result of an opted-in redirect check.

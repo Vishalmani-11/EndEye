@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"endeye/internal/findings"
-	"endeye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/findings"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
 )
 
 const (

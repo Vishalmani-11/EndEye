@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"endeye/internal/core"
-	"endeye/internal/endpoint"
-	"endeye/internal/observation"
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/endpoint"
+	"github.com/Vishalmani-11/EndEye/internal/observation"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 func inferredTestInput(t *testing.T) core.ScanInput {

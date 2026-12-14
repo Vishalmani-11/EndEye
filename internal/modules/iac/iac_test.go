@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"endeye/internal/core"
+	"github.com/Vishalmani-11/EndEye/internal/core"
 )
 
 func TestAnalyzerIsInertInM3(t *testing.T) {

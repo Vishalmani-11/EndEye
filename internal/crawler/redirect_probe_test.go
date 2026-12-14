@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"endeye/internal/scope"
+	"github.com/Vishalmani-11/EndEye/internal/scope"
 )
 
 // recordingResolver records every hostname lookup so a test can prove that a
